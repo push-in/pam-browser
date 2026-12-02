@@ -2,6 +2,10 @@
 
 All notable changes to PAM Browser will be documented here.
 
+## 1.0.3 - 2026-12-02
+
+- Documentation links point to https://pamphp.com. No code changes.
+
 ## 1.0.2 - 2026-12-02
 
 - Correct the 1.0.0 changelog entry: it listed dialogs, downloads, PDFs,
