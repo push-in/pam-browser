@@ -2,6 +2,17 @@
 
 All notable changes to PAM Browser will be documented here.
 
+## 1.0.2 - 2026-12-02
+
+- Correct the 1.0.0 changelog entry: it listed dialogs, downloads, PDFs,
+  cookies, and browser contexts, which were never part of the public API.
+  No code changes.
+
+### Planned
+
+Dialog handling, downloads, PDF printing, cookie management, and isolated
+browser contexts are planned but not implemented yet.
+
 ## 1.0.1 - 2026-11-06
 
 - Keep `close()` and the `Browser` destructor from throwing when the CDP
@@ -13,8 +24,8 @@ All notable changes to PAM Browser will be documented here.
 - Add a typed PHP 8.5+ Chrome DevTools Protocol client for PAM.
 - Add supervised Chrome and Chromium lifecycle management with persistent
   browser profiles.
-- Add CDP targets, sessions, pages, execution contexts, bindings, network
-  events, dialogs, downloads, screenshots, PDFs, cookies, and browser contexts.
+- Add CDP targets, sessions, pages, JavaScript evaluation, bindings, network
+  events, request interception, proxy authentication, and PNG screenshots.
 - Add a PAM-native WebSocket transport without Node.js, Puppeteer, Playwright,
   or a third-party PHP WebSocket dependency.
 - Avoid optional Ctype functions in PAM Embed and discard stale CDP endpoint
