@@ -13,7 +13,7 @@ PAM supervises the browser process and speaks CDP over its own WebSocket transpo
 ![PHP 8.5](https://img.shields.io/badge/php-8.5-777bb4)
 [![License](https://img.shields.io/github/license/push-in/pam-browser?color=1f6feb)](LICENSE)
 
-[Install](#install) · [Quick example](#quick-example) · [What it covers](#what-it-covers) · [Docs](#docs) · [Issues](https://github.com/push-in/pam-browser/issues)
+[Documentation](https://pamphp.com/packages/browser/) · [Install](#install) · [Quick example](#quick-example) · [What it covers](#what-it-covers) · [Docs](#docs) · [Issues](https://github.com/push-in/pam-browser/issues)
 
 </div>
 
@@ -28,7 +28,7 @@ cd my-app
 pam composer require pushinbr/pam-browser
 ```
 
-Install Chrome or Chromium separately on the host. PAM Browser supervises that external process and speaks CDP directly; no Node.js or browser-automation wrapper is installed. New to PAM? Start with the [PAM introduction](https://push-in.github.io/pam-docs/introduction/).
+Install Chrome or Chromium separately on the host. PAM Browser supervises that external process and speaks CDP directly; no Node.js or browser-automation wrapper is installed. New to PAM? Start with the [PAM introduction](https://pamphp.com/introduction/).
 
 <a id="quick-example"></a>
 ## <picture><img src=".github/assets/icons/code.svg" width="22" height="22" alt=""></picture> Quick example
@@ -97,8 +97,8 @@ pam composer test:integration  # live Chromium gate: pam tests/integration/chrom
 <a id="docs"></a>
 ## <picture><img src=".github/assets/icons/book.svg" width="22" height="22" alt=""></picture> Docs
 
-- [PAM introduction](https://push-in.github.io/pam-docs/introduction/)
-- [Packages overview](https://push-in.github.io/pam-docs/packages/overview/)
+- [PAM introduction](https://pamphp.com/introduction/)
+- [Packages overview](https://pamphp.com/packages/overview/)
 - [Changelog](CHANGELOG.md)
 - [Report an issue](https://github.com/push-in/pam-browser/issues)
 
@@ -116,6 +116,6 @@ PAM runs PHP natively on servers, desktops and phones. This repository is one pi
 | --- | --- | --- | --- |
 | the runtime and CLI | native desktop apps in PHP | native Android and iOS apps in PHP | every official package and plugin |
 
-<sub>Docs: [push-in.github.io/pam-docs](https://push-in.github.io/pam-docs/introduction/) · [Issues](https://github.com/push-in/pam-browser/issues)</sub>
+<sub>Docs: [pamphp.com](https://pamphp.com/introduction/) · [Issues](https://github.com/push-in/pam-browser/issues)</sub>
 
 <p align="center"><sub><a href="LICENSE">Apache License 2.0</a> · Made in Brazil by Pushin</sub></p>

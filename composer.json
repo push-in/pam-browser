@@ -11,8 +11,9 @@
         "pam",
         "php"
     ],
-    "homepage": "https://github.com/push-in/pam",
+    "homepage": "https://pamphp.com/packages/browser/",
     "support": {
+        "docs": "https://pamphp.com/packages/browser/",
         "issues": "https://github.com/push-in/pam/issues",
         "source": "https://github.com/push-in/pam-browser"
     },
