@@ -5,9 +5,8 @@ declare(strict_types=1);
 namespace Pam\Browser\Exception;
 
 /**
- * A WebSocket message over the transport's byte limit was dropped as it
- * arrived. The connection stays usable: the next receive() returns the next
- * message.
+ * A CDP message over the transport's byte limit was dropped as it arrived.
+ * The connection stays usable: the next receive() returns the next message.
  */
 final class MessageTooLarge extends ProtocolException
 {
@@ -22,7 +21,7 @@ final class MessageTooLarge extends ProtocolException
         public readonly string $prefix,
     ) {
         parent::__construct(sprintf(
-            'Dropped a WebSocket message of %d bytes: the limit is %d bytes.',
+            'Dropped a CDP message of %d bytes: the limit is %d bytes.',
             $bytes,
             $limit,
         ));

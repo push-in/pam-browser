@@ -5,6 +5,10 @@ declare(strict_types=1);
 namespace Pam\Browser\Chromium;
 
 use Pam\Browser\Exception\BrowserException;
+use Pam\Browser\Exception\MessageTooLarge;
+use Pam\Browser\Exception\ProtocolException;
+use Pam\Browser\Transport\PamPipeStream;
+use Pam\Browser\Transport\PipeTransport;
 
 final class BrowserProcess
 {
@@ -24,12 +28,17 @@ final class BrowserProcess
 
     private bool $closed = false;
 
-    /** @param resource $process */
+    /**
+     * @param resource $process
+     * @param ?string $webSocketUrl the debugging port's endpoint, only with
+     *        LaunchOptions::$remoteDebuggingPort; null when CDP runs over the pipe
+     */
     private function __construct(
         $process,
-        public readonly string $webSocketUrl,
+        public readonly ?string $webSocketUrl,
         public readonly string $userDataDirectory,
         private readonly bool $ownsUserDataDirectory,
+        private readonly ?PipeTransport $pipe = null,
     ) {
         $this->process = $process;
         self::$open[spl_object_id($this)] = [\WeakReference::create($this), getmypid()];
@@ -50,31 +59,26 @@ final class BrowserProcess
         }
         self::removeStaleActivePort($userDataDirectory);
 
-        $arguments = [
-            $executable,
-            '--remote-debugging-address=127.0.0.1',
-            '--remote-debugging-port=0',
-            '--user-data-dir='.$userDataDirectory,
-            '--no-first-run',
-            '--no-default-browser-check',
-            '--disable-background-networking',
-            '--disable-component-update',
-            '--disable-sync',
-        ];
-        if ($options->headless) {
-            $arguments[] = '--headless=new';
-            $arguments[] = '--disable-gpu';
-        }
-        array_push($arguments, ...$options->arguments);
-        $arguments[] = 'about:blank';
-
         $descriptors = [
             0 => ['pipe', 'r'],
             1 => ['file', '/dev/null', 'a'],
             2 => ['file', '/dev/null', 'a'],
         ];
+        if (!$options->remoteDebuggingPort) {
+            // --remote-debugging-pipe: Chrome reads CDP from its fd 3 and
+            // writes it to its fd 4, pipes only this process holds.
+            $descriptors[3] = ['pipe', 'r'];
+            $descriptors[4] = ['pipe', 'w'];
+        }
         $pipes = [];
-        $process = proc_open($arguments, $descriptors, $pipes, null, null, ['bypass_shell' => true]);
+        $process = proc_open(
+            self::arguments($executable, $userDataDirectory, $options),
+            $descriptors,
+            $pipes,
+            null,
+            null,
+            ['bypass_shell' => true],
+        );
         if (!is_resource($process)) {
             if ($ownsDirectory) {
                 self::removeDirectory($userDataDirectory);
@@ -85,9 +89,25 @@ final class BrowserProcess
             fclose($pipes[0]);
         }
 
+        $pipe = null;
         try {
-            $webSocketUrl = self::awaitEndpoint($process, $userDataDirectory, $options->timeoutSeconds);
+            if ($options->remoteDebuggingPort) {
+                $webSocketUrl = self::awaitEndpoint($process, $userDataDirectory, $options->timeoutSeconds);
+            } else {
+                $webSocketUrl = null;
+                $pipe = new PipeTransport(new PamPipeStream($pipes[3], $pipes[4]), $options->timeoutSeconds);
+                self::awaitPipe($process, $pipe, $options->timeoutSeconds);
+            }
         } catch (\Throwable $exception) {
+            if ($pipe !== null) {
+                $pipe->close();
+            } else {
+                foreach ([3, 4] as $descriptor) {
+                    if (isset($pipes[$descriptor]) && is_resource($pipes[$descriptor])) {
+                        fclose($pipes[$descriptor]);
+                    }
+                }
+            }
             proc_terminate($process);
             proc_close($process);
             if ($ownsDirectory) {
@@ -96,7 +116,13 @@ final class BrowserProcess
             throw $exception;
         }
 
-        return new self($process, $webSocketUrl, $userDataDirectory, $ownsDirectory);
+        return new self($process, $webSocketUrl, $userDataDirectory, $ownsDirectory, $pipe);
+    }
+
+    /** The CDP transport over the browser's pipe; null with LaunchOptions::$remoteDebuggingPort. */
+    public function pipeTransport(): ?PipeTransport
+    {
+        return $this->pipe;
     }
 
     public function close(): void
@@ -106,6 +132,13 @@ final class BrowserProcess
         }
         $this->closed = true;
         unset(self::$open[spl_object_id($this)]);
+
+        // Chrome treats the end of its CDP pipe as a request to quit.
+        try {
+            $this->pipe?->close();
+        } catch (\Throwable) {
+            // The process is stopped below either way.
+        }
 
         if (is_resource($this->process)) {
             $status = proc_get_status($this->process);
@@ -145,6 +178,84 @@ final class BrowserProcess
                 // Best effort while PHP shuts down.
             }
         }
+    }
+
+    /** @return list<string> */
+    private static function arguments(string $executable, string $userDataDirectory, LaunchOptions $options): array
+    {
+        $arguments = [$executable];
+        if ($options->remoteDebuggingPort) {
+            array_push($arguments, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0');
+        } else {
+            $arguments[] = '--remote-debugging-pipe';
+        }
+        array_push(
+            $arguments,
+            '--user-data-dir='.$userDataDirectory,
+            '--no-first-run',
+            '--no-default-browser-check',
+            '--disable-background-networking',
+            '--disable-component-update',
+            '--disable-sync',
+        );
+        if ($options->headless) {
+            $arguments[] = '--headless=new';
+            $arguments[] = '--disable-gpu';
+        }
+        array_push($arguments, ...$options->arguments);
+        $arguments[] = 'about:blank';
+
+        return $arguments;
+    }
+
+    /**
+     * Waits until the browser answers over its pipe. It reads the pipe only
+     * once DevTools is up; a browser that cannot start closes it.
+     *
+     * @param resource $process
+     */
+    private static function awaitPipe($process, PipeTransport $pipe, float $timeoutSeconds): void
+    {
+        $deadline = microtime(true) + $timeoutSeconds;
+        $pipe->send('{"id":0,"method":"Browser.getVersion"}');
+
+        while (($remaining = $deadline - microtime(true)) > 0) {
+            try {
+                $message = $pipe->receive($remaining);
+            } catch (MessageTooLarge) {
+                continue;
+            } catch (ProtocolException) {
+                $message = null;
+            }
+            if ($message !== null) {
+                $decoded = json_decode($message, true);
+                if (is_array($decoded) && ($decoded['id'] ?? null) === 0) {
+                    if (!is_array($decoded['result'] ?? null)) {
+                        throw new BrowserException('Chrome/Chromium did not answer Browser.getVersion over its CDP pipe.');
+                    }
+
+                    return;
+                }
+                continue;
+            }
+            if ($pipe->isClosed()) {
+                // The browser closed its end: it is exiting, without CDP.
+                do {
+                    $status = proc_get_status($process);
+                    if (!$status['running']) {
+                        throw new BrowserException(sprintf(
+                            'Chrome/Chromium exited before exposing CDP (exit code %d).',
+                            $status['exitcode'],
+                        ));
+                    }
+                    self::delay(0.01);
+                } while (microtime(true) < $deadline);
+
+                throw new BrowserException('Chrome/Chromium closed its CDP pipe without exiting.');
+            }
+        }
+
+        throw new BrowserException('Timed out waiting for the Chromium CDP pipe.');
     }
 
     /** @param resource $process */

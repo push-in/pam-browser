@@ -6,6 +6,7 @@ namespace Pam\Browser;
 
 use Pam\Browser\Chromium\BrowserProcess;
 use Pam\Browser\Chromium\LaunchOptions;
+use Pam\Browser\Exception\BrowserException;
 use Pam\Browser\Transport\StreamConnector;
 use Pam\Browser\Transport\WebSocketTransport;
 
@@ -19,6 +20,12 @@ final class Browser
     ) {
     }
 
+    /**
+     * Starts Chrome/Chromium and speaks CDP over its pipe, which only this
+     * process holds. With LaunchOptions::$remoteDebuggingPort it opens a
+     * debugging port on 127.0.0.1 instead and connects to it through
+     * $connector (PAM's TCP streams by default).
+     */
     public static function launch(
         ?LaunchOptions $options = null,
         ?StreamConnector $connector = null,
@@ -26,8 +33,8 @@ final class Browser
         $options ??= new LaunchOptions();
         $process = BrowserProcess::launch($options);
         try {
-            $transport = WebSocketTransport::connect(
-                $process->webSocketUrl,
+            $transport = $process->pipeTransport() ?? WebSocketTransport::connect(
+                $process->webSocketUrl ?? throw new BrowserException('The browser exposes no CDP endpoint.'),
                 $connector,
                 $options->timeoutSeconds,
             );

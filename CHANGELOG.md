@@ -2,6 +2,38 @@
 
 All notable changes to PAM Browser will be documented here.
 
+## Unreleased
+
+### Security
+
+- `Browser::launch()` speaks CDP over the browser's pipe
+  (`--remote-debugging-pipe`, the new `Transport\PipeTransport`) instead of a
+  debugging port on 127.0.0.1. The port had no authentication and is open to
+  the whole host: any local account, or a process that shares the loopback (a
+  sidecar in the same pod), could find it and drive the browser as the
+  application's user, opening `file://` pages, saving downloads and reading the
+  cookies and pages of the sites it was logged into, such as the persistent
+  profiles of PAM Telegram Web and PAM WhatsApp Web. Only the PHP process that
+  launched the browser holds the pipe. Code that uses `Browser` changes
+  nothing.
+- A PHP process killed outright (`SIGKILL`, the out-of-memory killer) no longer
+  leaves Chrome running: the pipe closes with it, and Chrome quits on its own
+  (measured: all of its processes gone 0.12 s after the kill; with the port,
+  they kept running).
+
+### Changed
+
+- `LaunchOptions::$remoteDebuggingPort` (default `false`) opens the debugging
+  port as before, for tools that must attach from outside. `BrowserProcess`
+  follows it: without it, `BrowserProcess::$webSocketUrl` is `null` and
+  `BrowserProcess::pipeTransport()` returns the transport, after the browser
+  answered over it. Code that connected to `$webSocketUrl` itself passes
+  `remoteDebuggingPort: true`.
+- `LaunchOptions::$arguments` refuses `--remote-debugging-*` switches: they
+  would open a port behind the default.
+- `Exception\MessageTooLarge` speaks of a CDP message: both transports throw
+  it, with the same 16 MiB default limit and `memory_limit` check.
+
 ## 1.0.4 - 2026-12-09
 
 ### Security
