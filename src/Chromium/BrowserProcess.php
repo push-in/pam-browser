@@ -8,6 +8,17 @@ use Pam\Browser\Exception\BrowserException;
 
 final class BrowserProcess
 {
+    /**
+     * Browsers still open, by object id, with the PHP process that launched
+     * them: closed by a shutdown function, which PHP still runs after a fatal
+     * error, unlike destructors.
+     *
+     * @var array<int, array{\WeakReference<self>, int|false}>
+     */
+    private static array $open = [];
+
+    private static bool $closesAtShutdown = false;
+
     /** @var resource|null */
     private $process;
 
@@ -21,6 +32,11 @@ final class BrowserProcess
         private readonly bool $ownsUserDataDirectory,
     ) {
         $this->process = $process;
+        self::$open[spl_object_id($this)] = [\WeakReference::create($this), getmypid()];
+        if (!self::$closesAtShutdown) {
+            self::$closesAtShutdown = true;
+            register_shutdown_function(self::closeOpenAtShutdown(...));
+        }
     }
 
     public static function launch(?LaunchOptions $options = null): self
@@ -89,6 +105,7 @@ final class BrowserProcess
             return;
         }
         $this->closed = true;
+        unset(self::$open[spl_object_id($this)]);
 
         if (is_resource($this->process)) {
             $status = proc_get_status($this->process);
@@ -107,6 +124,27 @@ final class BrowserProcess
     public function __destruct()
     {
         $this->close();
+    }
+
+    /**
+     * A fatal error (memory_limit, max_execution_time) skips destructors, and
+     * the browser would keep running after PHP exits. A forked child leaves
+     * its parent's browsers alone.
+     */
+    private static function closeOpenAtShutdown(): void
+    {
+        $pid = getmypid();
+        foreach (self::$open as $key => [$reference, $owner]) {
+            if ($owner !== $pid) {
+                continue;
+            }
+            unset(self::$open[$key]);
+            try {
+                $reference->get()?->close();
+            } catch (\Throwable) {
+                // Best effort while PHP shuts down.
+            }
+        }
     }
 
     /** @param resource $process */
@@ -183,6 +221,20 @@ final class BrowserProcess
             return;
         }
 
+        // Chrome's helper processes can still write here for a moment after
+        // the browser process exited: a single pass often left Default/ behind.
+        for ($attempt = 0; $attempt < 20; ++$attempt) {
+            self::removeTree($directory);
+            clearstatcache(true, $directory);
+            if (!is_dir($directory)) {
+                return;
+            }
+            self::delay(0.05);
+        }
+    }
+
+    private static function removeTree(string $directory): void
+    {
         $iterator = new \RecursiveIteratorIterator(
             new \RecursiveDirectoryIterator($directory, \FilesystemIterator::SKIP_DOTS),
             \RecursiveIteratorIterator::CHILD_FIRST,

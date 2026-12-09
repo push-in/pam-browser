@@ -2,6 +2,46 @@
 
 All notable changes to PAM Browser will be documented here.
 
+## 1.0.4 - 2026-12-09
+
+### Security
+
+- A CDP message over the transport's byte limit no longer breaks the
+  connection. Before, its frame was never consumed, so every later
+  `receive()` threw the same error: any page that logged a long enough string
+  disabled the client until it reconnected. The message is now discarded as it
+  arrives, without being buffered, and `receive()` throws the new
+  `Exception\MessageTooLarge` once; a fragmented message over the limit is
+  discarded up to its final frame.
+- The byte limit is lowered while `memory_limit` leaves no room to decode a
+  message that large, so a page can no longer end the PHP process with a
+  fatal out-of-memory error through a message just under the limit.
+- `Connection` no longer keeps up to 256 events per method of any size for
+  `waitForEvent()`: the queue now also has a memory budget
+  (`Connection::DEFAULT_MAX_QUEUED_EVENT_BYTES`, 8 MiB, oldest events first),
+  and an event larger than the budget only reaches the listeners. Before, 20
+  `console.log()` calls of 10 MiB kept 200 MiB alive after they were handled.
+  `new Connection($transport, maxQueuedEventBytes: 0)` keeps no events.
+- A PHP fatal error (memory_limit, max_execution_time) no longer leaves Chrome
+  running: destructors do not run after one, so `BrowserProcess` now also
+  closes its browsers from a shutdown function, in the process that launched
+  them (a forked child leaves its parent's browser alone).
+
+### Fixed
+
+- `close()` removes the temporary profile directory reliably. Chrome's helper
+  processes can still write to it for a moment after the browser exits, and a
+  single pass often left `Default/` behind in the system temporary directory.
+
+### Changed
+
+- `Connection::command()` throws `MessageTooLarge` when its own response was
+  dropped, instead of waiting for its timeout; dropped events are skipped by
+  `command()`, `pump()` and `waitForEvent()`.
+- A WebSocket framing error closes the transport, so later calls report the
+  closed connection instead of the same error.
+- `FrameCodec::decodeHeader()` reads a frame header without its payload.
+
 ## 1.0.3 - 2026-12-02
 
 - Documentation links point to https://pamphp.com. No code changes.

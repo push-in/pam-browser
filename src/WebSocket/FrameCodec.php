@@ -45,6 +45,31 @@ final class FrameCodec
 
     public function decodeServer(string &$buffer): ?Frame
     {
+        $header = $this->decodeHeader($buffer);
+        if ($header === null) {
+            return null;
+        }
+        if ($header->payloadBytes > $this->maxPayloadBytes) {
+            throw new ProtocolException('WebSocket payload exceeds the configured byte limit.');
+        }
+        if (strlen($buffer) < $header->headerBytes + $header->payloadBytes) {
+            return null;
+        }
+
+        $payload = substr($buffer, $header->headerBytes, $header->payloadBytes);
+        $buffer = substr($buffer, $header->headerBytes + $header->payloadBytes);
+
+        return new Frame($header->type, $payload, $header->final);
+    }
+
+    /**
+     * Decodes the header at the start of $buffer without consuming anything,
+     * or returns null until the whole header has arrived. Unlike
+     * decodeServer(), it accepts payloads over the byte limit, so a reader
+     * can skip them as they arrive instead of buffering them.
+     */
+    public function decodeHeader(string $buffer): ?FrameHeader
+    {
         if (strlen($buffer) < 2) {
             return null;
         }
@@ -84,20 +109,14 @@ final class FrameCodec
             $length = $lengthMarker;
         }
 
-        if (!is_int($length) || $length > $this->maxPayloadBytes) {
-            throw new ProtocolException('WebSocket payload exceeds the configured byte limit.');
+        if (!is_int($length)) {
+            throw new ProtocolException('WebSocket frame length could not be decoded.');
         }
         if ($type->isControl() && (!$final || $length > 125)) {
             throw new ProtocolException('Received an invalid fragmented WebSocket control frame.');
         }
-        if (strlen($buffer) < $offset + $length) {
-            return null;
-        }
 
-        $payload = substr($buffer, $offset, $length);
-        $buffer = substr($buffer, $offset + $length);
-
-        return new Frame($type, $payload, $final);
+        return new FrameHeader($type, $final, $offset, $length);
     }
 
     private function applyMask(string $payload, string $mask): string

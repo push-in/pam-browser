@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: PHPStan, PHPUnit and live Chrome (PHP 8.5)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          tools: composer:v2
+          coverage: none
+      - run: composer install --no-interaction --no-progress
+      - run: composer analyse
+      - run: composer test
+      # The live gate runs under the PAM runtime (Pam\Stream transport). The
+      # installer is the release asset, checked against its published sha256.
+      - name: Install the PAM runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAM_VERSION: v2.2.28
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pam-release"
+          gh release download "$PAM_VERSION" --repo push-in/pam \
+            --pattern install.sh --pattern install.sh.sha256 --dir "$RUNNER_TEMP/pam-release"
+          (cd "$RUNNER_TEMP/pam-release" && sha256sum --check install.sh.sha256)
+          PAM_INSTALL_DIR="$RUNNER_TEMP/pam" PAM_BIN_DIR="$RUNNER_TEMP/bin" sh "$RUNNER_TEMP/pam-release/install.sh"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # Ubuntu 24.04 blocks unprivileged user namespaces for binaries without
+      # an AppArmor profile; lifting it on this throwaway VM keeps Chrome on its
+      # own sandbox instead of --no-sandbox (as in push-in/pam-crawl-browser).
+      - name: Allow user namespaces for Chrome's sandbox
+        run: |
+          knob=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ -e "$knob" ]; then echo 0 | sudo tee "$knob" >/dev/null; fi
+      - name: Live Chrome gate (the runner's Google Chrome)
+        run: |
+          set -euo pipefail
+          pam --version
+          google-chrome --version
+          composer test:integration

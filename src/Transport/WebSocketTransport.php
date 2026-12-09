@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Pam\Browser\Transport;
 
+use Pam\Browser\Exception\MessageTooLarge;
 use Pam\Browser\Exception\ProtocolException;
+use Pam\Browser\WebSocket\Frame;
 use Pam\Browser\WebSocket\FrameCodec;
 use Pam\Browser\WebSocket\FrameType;
 
@@ -12,10 +14,31 @@ final class WebSocketTransport implements Transport
 {
     private const ACCEPT_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
+    /**
+     * Memory a received message needs per byte of it while it is decoded:
+     * about two (the message plus its decoded copy), plus room for whoever
+     * reads the result.
+     */
+    private const int MEMORY_PER_MESSAGE_BYTE = 3;
+
+    /** Messages up to this size skip the memory_limit check. */
+    private const int MEMORY_CHECK_FROM_BYTES = 1_048_576;
+
     private string $buffer = '';
     private string $fragment = '';
     private bool $fragmenting = false;
     private bool $closed = false;
+
+    /** A message over the byte limit is being dropped, frame by frame, until its final frame. */
+    private bool $dropping = false;
+    /** Payload bytes of the frame being dropped that have not arrived yet. */
+    private int $dropLeft = 0;
+    /** The frame being dropped ends its message. */
+    private bool $dropFinal = false;
+    private int $droppedBytes = 0;
+    private string $droppedPrefix = '';
+    /** The limit the message being dropped went over. */
+    private int $dropLimit = 0;
 
     private function __construct(
         private readonly ByteStream $stream,
@@ -91,13 +114,33 @@ final class WebSocketTransport implements Transport
         );
     }
 
+    /**
+     * Returns the next text message, or null on timeout or once the server
+     * closed the connection.
+     *
+     * @throws MessageTooLarge once per message over the byte limit, after its
+     *         last byte was read and discarded; the connection stays usable
+     * @throws ProtocolException when the server breaks the WebSocket framing
+     *         (the connection is then closed), or for a text message that is
+     *         not valid UTF-8 (that message is skipped)
+     */
     public function receive(float $timeoutSeconds): ?string
     {
         $this->assertOpen();
         $deadline = microtime(true) + max(0.0, $timeoutSeconds);
 
         while (true) {
-            $frame = $this->codec->decodeServer($this->buffer);
+            try {
+                $frame = $this->nextFrame();
+            } catch (MessageTooLarge $dropped) {
+                throw $dropped;
+            } catch (ProtocolException $exception) {
+                // The framing is lost: fail the connection (RFC 6455, 7.1.7)
+                // rather than throw the same error on every later receive().
+                $this->fail();
+                throw $exception;
+            }
+
             if ($frame !== null) {
                 if ($frame->type === FrameType::Ping) {
                     $this->stream->write(
@@ -213,12 +256,110 @@ final class WebSocketTransport implements Transport
         }
     }
 
+    /**
+     * Returns the next whole frame in the buffer, or null until more bytes
+     * arrive. A data message over the byte limit never reaches the buffer as
+     * a whole: its payload is discarded as it arrives (keeping only its first
+     * bytes for the exception), and MessageTooLarge is thrown after its final
+     * frame, so the next call starts at the next frame.
+     */
+    private function nextFrame(): ?Frame
+    {
+        while (true) {
+            if ($this->dropping) {
+                if ($this->dropLeft > 0) {
+                    if ($this->buffer === '') {
+                        return null;
+                    }
+                    $take = min($this->dropLeft, strlen($this->buffer));
+                    $keep = min($take, MessageTooLarge::PREFIX_BYTES - strlen($this->droppedPrefix));
+                    if ($keep > 0) {
+                        $this->droppedPrefix .= substr($this->buffer, 0, $keep);
+                    }
+                    $this->buffer = substr($this->buffer, $take);
+                    $this->dropLeft -= $take;
+                    if ($this->dropLeft > 0) {
+                        return null;
+                    }
+                }
+                if ($this->dropFinal) {
+                    $dropped = new MessageTooLarge($this->droppedBytes, $this->dropLimit, $this->droppedPrefix);
+                    $this->dropping = false;
+                    $this->dropFinal = false;
+                    $this->droppedBytes = 0;
+                    $this->droppedPrefix = '';
+
+                    throw $dropped;
+                }
+            }
+
+            $header = $this->codec->decodeHeader($this->buffer);
+            if ($header === null) {
+                return null;
+            }
+
+            if (!$header->type->isControl()) {
+                $continues = $this->fragmenting || $this->dropping;
+                if ($header->type === FrameType::Text && $continues) {
+                    throw new ProtocolException('Received a new WebSocket data frame during fragmentation.');
+                }
+                if ($header->type === FrameType::Continuation && !$continues) {
+                    throw new ProtocolException('Received an unexpected WebSocket continuation frame.');
+                }
+
+                $messageBytes = ($this->dropping ? $this->droppedBytes : strlen($this->fragment)) + $header->payloadBytes;
+                $limit = $this->dropping ? $this->dropLimit : $this->messageLimit($messageBytes);
+                if ($this->dropping || $messageBytes > $limit) {
+                    if (!$this->dropping) {
+                        $this->dropping = true;
+                        $this->dropLimit = $limit;
+                        $this->droppedPrefix = substr($this->fragment, 0, MessageTooLarge::PREFIX_BYTES);
+                        $this->fragment = '';
+                        $this->fragmenting = false;
+                    }
+                    $this->droppedBytes = $messageBytes;
+                    $this->dropLeft = $header->payloadBytes;
+                    $this->dropFinal = $header->final;
+                    $this->buffer = substr($this->buffer, $header->headerBytes);
+                    continue;
+                }
+            }
+
+            $frameBytes = $header->headerBytes + $header->payloadBytes;
+            if (strlen($this->buffer) < $frameBytes) {
+                return null;
+            }
+            $payload = substr($this->buffer, $header->headerBytes, $header->payloadBytes);
+            $this->buffer = substr($this->buffer, $frameBytes);
+
+            return new Frame($header->type, $payload, $header->final);
+        }
+    }
+
+    /**
+     * The largest message this transport accepts now: the configured byte
+     * limit, lowered when PHP's memory_limit leaves no room to decode a
+     * message of that size. A process that runs out of memory dies with a
+     * fatal error, and the browser it started keeps running.
+     */
+    private function messageLimit(int $messageBytes): int
+    {
+        if ($messageBytes <= self::MEMORY_CHECK_FROM_BYTES || $messageBytes > $this->maxPayloadBytes) {
+            return $this->maxPayloadBytes;
+        }
+        $setting = (string) ini_get('memory_limit');
+        $memoryLimit = $setting === '' ? -1 : ini_parse_quantity($setting);
+        if ($memoryLimit <= 0) {
+            return $this->maxPayloadBytes;
+        }
+
+        return min($this->maxPayloadBytes, intdiv(max(0, $memoryLimit - memory_get_usage()), self::MEMORY_PER_MESSAGE_BYTE));
+    }
+
+    /** Assembles data frames, whose order and size nextFrame() already checked. */
     private function consumeDataFrame(FrameType $type, string $payload, bool $final): ?string
     {
         if ($type === FrameType::Text) {
-            if ($this->fragmenting) {
-                throw new ProtocolException('Received a new WebSocket data frame during fragmentation.');
-            }
             if ($final) {
                 return $this->validateUtf8($payload);
             }
@@ -227,13 +368,7 @@ final class WebSocketTransport implements Transport
             return null;
         }
 
-        if ($type !== FrameType::Continuation || !$this->fragmenting) {
-            throw new ProtocolException('Received an unexpected WebSocket continuation frame.');
-        }
         $this->fragment .= $payload;
-        if (strlen($this->fragment) > $this->maxPayloadBytes) {
-            throw new ProtocolException('Fragmented WebSocket message exceeds the configured byte limit.');
-        }
         if (!$final) {
             return null;
         }
@@ -243,6 +378,17 @@ final class WebSocketTransport implements Transport
         $this->fragmenting = false;
 
         return $this->validateUtf8($message);
+    }
+
+    private function fail(): void
+    {
+        $this->closed = true;
+        $this->buffer = $this->fragment = $this->droppedPrefix = '';
+        try {
+            $this->stream->close();
+        } catch (\Throwable) {
+            // The stream may already be broken; the transport is closed either way.
+        }
     }
 
     private function validateUtf8(string $payload): string
