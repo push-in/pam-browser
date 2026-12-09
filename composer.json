@@ -43,10 +43,12 @@
         "test": "phpunit --configuration=phpunit.xml",
         "test:legacy": "php tests/run.php",
         "test:integration": "pam tests/integration/chromium.php",
+        "test:integration:php": "php tests/integration/stock-php.php",
         "verify": [
             "@analyse",
             "@test",
-            "@test:integration"
+            "@test:integration",
+            "@test:integration:php"
         ]
     },
     "require-dev": {

@@ -71,7 +71,7 @@ Adapted from [`tests/integration/chromium.php`](tests/integration/chromium.php),
 | Platform | Support | Notes |
 | --- | --- | --- |
 | PAM runtime host | Chrome or Chromium installed | Found on `PATH` (`google-chrome-stable`, `google-chrome`, `chromium`, `chromium-browser`, `chrome`), or set `PAM_CHROME_PATH` / `LaunchOptions::executable` |
-| PHP | 8.5+ | From `composer.json` |
+| PHP | 8.5+ | From `composer.json`. `BrowserProcess` and its CDP pipe also run on stock PHP; `WebSocketTransport::connect()` without a connector needs the PAM runtime |
 
 <a id="what-it-covers"></a>
 ## <picture><img src=".github/assets/icons/browser.svg" width="22" height="22" alt=""></picture> What it covers
@@ -98,7 +98,7 @@ The pages you open decide how large Chrome's CDP messages get: a `console.log()`
 <a id="cdp-pipe"></a>
 ### The CDP pipe
 
-`Browser::launch()` starts Chrome with `--remote-debugging-pipe`: the browser reads CDP from its file descriptor 3 and writes to its descriptor 4, two pipes that only the PHP process that launched it holds. No port is opened and no `DevToolsActivePort` file is written. The live gate checks that no process of the browser listens on TCP.
+`Browser::launch()` starts Chrome with `--remote-debugging-pipe`: the browser reads CDP from its file descriptor 3 and writes to its descriptor 4, two pipes that only the PHP process that launched it holds. No port is opened and no `DevToolsActivePort` file is written. The live gate checks that no process of the browser listens on TCP. In the PAM runtime the pipes are non-blocking PAM streams; on stock PHP, `BrowserProcess` drives them with `stream_select()` (`Transport\NativePipeStream`), so tools that launch Chrome outside PAM, such as PAM Crawl Browser, get the pipe too (`composer test:integration:php` checks it).
 
 A debugging port has no authentication and is open to the whole host: any local account, or a process that shares the loopback (a sidecar in the same pod), can find it and drive the browser as your application's user, opening `file://` pages, saving downloads and reading the cookies of the sites it is logged into. `new LaunchOptions(remoteDebuggingPort: true)` still opens one on 127.0.0.1, for tools that must attach from outside; use it only on a host that runs nothing else. Extra `arguments` cannot choose the transport: `--remote-debugging-*` switches are refused.
 

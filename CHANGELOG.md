@@ -31,6 +31,9 @@ All notable changes to PAM Browser will be documented here.
   `remoteDebuggingPort: true`.
 - `LaunchOptions::$arguments` refuses `--remote-debugging-*` switches: they
   would open a port behind the default.
+- On stock PHP, where `Pam\Stream` does not exist, `BrowserProcess` drives
+  the pipe with `stream_select()` (the new `Transport\NativePipeStream`), so
+  tools that launch Chrome outside the PAM runtime get the pipe as well.
 - `LaunchOptions::$maxMessageBytes` (default 16 MiB, as before) sets the
   largest CDP message the launched browser's transport accepts, on the pipe
   and on the port. Before, a higher limit meant building your own

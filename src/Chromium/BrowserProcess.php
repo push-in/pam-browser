@@ -7,8 +7,11 @@ namespace Pam\Browser\Chromium;
 use Pam\Browser\Exception\BrowserException;
 use Pam\Browser\Exception\MessageTooLarge;
 use Pam\Browser\Exception\ProtocolException;
+use Pam\Browser\Transport\NativePipeStream;
 use Pam\Browser\Transport\PamPipeStream;
+use Pam\Browser\Transport\PipeStream;
 use Pam\Browser\Transport\PipeTransport;
+use Pam\Stream\Streams;
 
 final class BrowserProcess
 {
@@ -96,7 +99,7 @@ final class BrowserProcess
             } else {
                 $webSocketUrl = null;
                 $pipe = new PipeTransport(
-                    new PamPipeStream($pipes[3], $pipes[4]),
+                    self::pipeStream($pipes[3], $pipes[4]),
                     $options->timeoutSeconds,
                     $options->maxMessageBytes,
                 );
@@ -121,6 +124,20 @@ final class BrowserProcess
         }
 
         return new self($process, $webSocketUrl, $userDataDirectory, $ownsDirectory, $pipe);
+    }
+
+    /**
+     * PAM's non-blocking streams in the PAM runtime; stream_select() on stock
+     * PHP, where Pam\Stream does not exist.
+     *
+     * @param resource $toBrowser
+     * @param resource $fromBrowser
+     */
+    private static function pipeStream($toBrowser, $fromBrowser): PipeStream
+    {
+        return class_exists(Streams::class)
+            ? new PamPipeStream($toBrowser, $fromBrowser)
+            : new NativePipeStream($toBrowser, $fromBrowser);
     }
 
     /** The CDP transport over the browser's pipe; null with LaunchOptions::$remoteDebuggingPort. */
