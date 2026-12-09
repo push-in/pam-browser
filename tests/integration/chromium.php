@@ -32,10 +32,26 @@ try {
         throw new RuntimeException('Runtime binding did not deliver JavaScript data to PHP.');
     }
 
+    // A page decides how large Chrome's CDP messages are. One over the
+    // transport limit (16 MiB) is dropped, and the connection keeps working.
+    $logged = $page->evaluate('console.log("x".repeat(20 * 1024 * 1024)); "logged"');
+    if ($logged !== 'logged' || $page->evaluate('6 * 7') !== 42) {
+        throw new RuntimeException('The connection did not survive a CDP message over the byte limit.');
+    }
+
+    // Events larger than the event queue budget (8 MiB) reach listeners only.
+    $baseline = memory_get_usage();
+    $page->evaluate('for (let i = 0; i < 20; i++) console.log(String.fromCharCode(97 + i).repeat(10 * 1024 * 1024)); true');
+    $retained = memory_get_usage() - $baseline;
+    if ($retained > 16 * 1024 * 1024) {
+        throw new RuntimeException(sprintf('%.1f MiB of console events stayed in memory.', $retained / 1048576));
+    }
+
     fwrite(STDOUT, sprintf(
-        "PAM Browser connected to %s, created target %s, evaluated JavaScript, and delivered a PHP binding.\n",
+        "PAM Browser connected to %s, created target %s, evaluated JavaScript, delivered a PHP binding, survived a 20 MiB CDP message and kept %.1f MiB after 200 MiB of console events.\n",
         $product,
         $page->targetId,
+        $retained / 1048576,
     ));
 } finally {
     $browser->close();

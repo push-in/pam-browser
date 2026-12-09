@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pam\Browser;
 
 use JsonException;
+use Pam\Browser\Exception\MessageTooLarge;
 use Pam\Browser\Exception\ProtocolException;
 use Pam\Browser\Protocol\Command;
 use Pam\Browser\Protocol\Event;
@@ -13,6 +14,9 @@ use Pam\Browser\Transport\Transport;
 
 final class Connection
 {
+    /** Default memory budget of the event queue that waitForEvent() reads. */
+    public const int DEFAULT_MAX_QUEUED_EVENT_BYTES = 8_388_608;
+
     private const MAX_QUEUED_EVENTS_PER_METHOD = 256;
     private const MAX_PENDING_RESPONSES = 256;
 
@@ -21,14 +25,34 @@ final class Connection
     /** @var array<string, list<callable(Event): void>> */
     private array $listeners = [];
 
-    /** @var array<string, list<Event>> */
+    /**
+     * Events kept for waitForEvent(), oldest first, with their memory cost
+     * and arrival order.
+     *
+     * @var array<string, list<array{Event, int, int}>>
+     */
     private array $eventQueue = [];
+
+    private int $queuedEventBytes = 0;
+    private int $eventSequence = 0;
 
     /** @var array<int, string> */
     private array $pendingResponses = [];
 
-    public function __construct(private readonly Transport $transport)
-    {
+    /**
+     * @param int $maxQueuedEventBytes memory the event queue may hold for
+     *        waitForEvent(), counted as the decoded size of each event. When
+     *        it is full the oldest events go first; an event larger than the
+     *        whole budget still reaches the listeners but is not queued. 0
+     *        disables the queue for connections that only use listeners.
+     */
+    public function __construct(
+        private readonly Transport $transport,
+        private readonly int $maxQueuedEventBytes = self::DEFAULT_MAX_QUEUED_EVENT_BYTES,
+    ) {
+        if ($maxQueuedEventBytes < 0) {
+            throw new ProtocolException('The event queue budget cannot be negative.');
+        }
     }
 
     /**
@@ -57,7 +81,14 @@ final class Connection
                 break;
             }
 
-            $payload = $this->transport->receive($remaining);
+            try {
+                $payload = $this->transport->receive($remaining);
+            } catch (MessageTooLarge $dropped) {
+                if ($dropped->commandId() === $command->id) {
+                    throw $dropped;
+                }
+                continue;
+            }
             if ($payload === null) {
                 break;
             }
@@ -89,9 +120,18 @@ final class Connection
         $this->listeners[$method][] = $listener;
     }
 
+    /**
+     * Reads one message and dispatches it. Returns false on timeout; a
+     * message dropped for exceeding the transport's byte limit counts as
+     * read and reaches no listener.
+     */
     public function pump(float $timeoutSeconds = 0.0): bool
     {
-        $payload = $this->transport->receive($timeoutSeconds);
+        try {
+            $payload = $this->transport->receive($timeoutSeconds);
+        } catch (MessageTooLarge) {
+            return true;
+        }
         if ($payload === null) {
             return false;
         }
@@ -120,9 +160,9 @@ final class Connection
 
         $deadline = microtime(true) + $timeoutSeconds;
         do {
-            foreach ($this->eventQueue[$method] ?? [] as $index => $event) {
+            foreach ($this->eventQueue[$method] ?? [] as $index => [$event]) {
                 if ($predicate === null || $predicate($event)) {
-                    array_splice($this->eventQueue[$method], $index, 1);
+                    $this->unqueueEvent($method, $index);
 
                     return $event;
                 }
@@ -159,11 +199,15 @@ final class Connection
 
     private function dispatchEvent(string $payload): void
     {
+        $memoryBefore = memory_get_usage();
         try {
             $decoded = json_decode($payload, true, flags: JSON_THROW_ON_ERROR);
         } catch (JsonException $exception) {
             throw new ProtocolException('Received malformed JSON from CDP.', previous: $exception);
         }
+        // What the event will hold in memory: many small values decode to
+        // several times their JSON size, so the payload length is a floor.
+        $eventBytes = max(strlen($payload), memory_get_usage() - $memoryBefore);
 
         if (!is_array($decoded) || !isset($decoded['method']) || !is_string($decoded['method'])) {
             throw new ProtocolException('The CDP event does not contain a method.');
@@ -182,13 +226,47 @@ final class Connection
             is_string($sessionId) ? $sessionId : null,
         );
 
-        $this->eventQueue[$event->method][] = $event;
-        if (count($this->eventQueue[$event->method]) > self::MAX_QUEUED_EVENTS_PER_METHOD) {
-            array_shift($this->eventQueue[$event->method]);
-        }
+        $this->queueEvent($event, $eventBytes);
 
         foreach ($this->listeners[$event->method] ?? [] as $listener) {
             $listener($event);
+        }
+    }
+
+    private function queueEvent(Event $event, int $bytes): void
+    {
+        if ($bytes > $this->maxQueuedEventBytes) {
+            return;
+        }
+
+        $this->eventQueue[$event->method][] = [$event, $bytes, $this->eventSequence++];
+        $this->queuedEventBytes += $bytes;
+        if (count($this->eventQueue[$event->method]) > self::MAX_QUEUED_EVENTS_PER_METHOD) {
+            $this->unqueueEvent($event->method, 0);
+        }
+
+        while ($this->queuedEventBytes > $this->maxQueuedEventBytes) {
+            $oldestMethod = null;
+            $oldestSequence = PHP_INT_MAX;
+            foreach ($this->eventQueue as $method => $events) {
+                if ($events[0][2] < $oldestSequence) {
+                    $oldestSequence = $events[0][2];
+                    $oldestMethod = (string) $method; // PHP turns a numeric method name into an int key
+                }
+            }
+            if ($oldestMethod === null) {
+                break;
+            }
+            $this->unqueueEvent($oldestMethod, 0);
+        }
+    }
+
+    private function unqueueEvent(string $method, int $index): void
+    {
+        $this->queuedEventBytes -= $this->eventQueue[$method][$index][1];
+        array_splice($this->eventQueue[$method], $index, 1);
+        if ($this->eventQueue[$method] === []) {
+            unset($this->eventQueue[$method]);
         }
     }
 

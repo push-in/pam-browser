@@ -85,6 +85,16 @@ Adapted from [`tests/integration/chromium.php`](tests/integration/chromium.php),
 
 The browser itself remains an external Chrome/Chromium process. JavaScript may be evaluated inside a page, while the application API and orchestration remain strictly typed PHP. PAM Browser is the browser boundary used by [PAM WhatsApp Web](https://github.com/push-in/pam-whatsapp-web).
 
+<a id="limits"></a>
+### Message size and memory
+
+The pages you open decide how large Chrome's CDP messages get: a `console.log()` of a long string, a big request body, a full-page screenshot. PAM Browser keeps them from taking the PHP process down:
+
+- **Message limit.** `WebSocketTransport::connect()` takes `maxPayloadBytes` (16 MiB by default; `Browser::launch()` uses the default). A message over it is discarded as it arrives, without being buffered, and `receive()` throws `Exception\MessageTooLarge` once; the connection stays usable. The limit is also lowered while PHP's `memory_limit` has no room to decode a message that large (about 3 bytes per message byte), so a big message ends in `MessageTooLarge` instead of a fatal "Allowed memory size exhausted" error.
+- **What `Connection` does with it.** A command whose response was dropped throws `MessageTooLarge` (its `commandId()`, `bytes`, `limit` and first bytes in `prefix`); a dropped event reaches no listener and is skipped.
+- **Event queue.** `waitForEvent()` also finds events that arrived before it was called, from a queue limited to 256 events per method and to `Connection::DEFAULT_MAX_QUEUED_EVENT_BYTES` (8 MiB) of decoded events; the oldest go first. An event larger than the budget still reaches the listeners. `new Connection($transport, maxQueuedEventBytes: 0)` keeps no events, for clients that only use listeners.
+- **Framing errors** (a masked server frame, an unknown opcode, a broken fragment sequence) close the connection: later calls throw instead of repeating the same error.
+
 <a id="verification"></a>
 ## <picture><img src=".github/assets/icons/flask.svg" width="22" height="22" alt=""></picture> Verification
 
