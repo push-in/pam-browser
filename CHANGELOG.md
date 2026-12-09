@@ -31,6 +31,10 @@ All notable changes to PAM Browser will be documented here.
   `remoteDebuggingPort: true`.
 - `LaunchOptions::$arguments` refuses `--remote-debugging-*` switches: they
   would open a port behind the default.
+- `LaunchOptions::$maxMessageBytes` (default 16 MiB, as before) sets the
+  largest CDP message the launched browser's transport accepts, on the pipe
+  and on the port. Before, a higher limit meant building your own
+  `WebSocketTransport` from `$webSocketUrl`.
 - `Exception\MessageTooLarge` speaks of a CDP message: both transports throw
   it, with the same 16 MiB default limit and `memory_limit` check.
 

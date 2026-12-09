@@ -72,6 +72,17 @@ final class BrowserProcessTest extends TestCase
         new LaunchOptions(arguments: [$switch]);
     }
 
+    public function testTheMessageLimitMustBePositive(): void
+    {
+        self::assertSame(64 * 1_048_576, (new LaunchOptions(maxMessageBytes: 64 * 1_048_576))->maxMessageBytes);
+        self::assertSame(16_777_216, (new LaunchOptions())->maxMessageBytes);
+
+        $this->expectException(BrowserException::class);
+        $this->expectExceptionMessage('message limit');
+
+        new LaunchOptions(maxMessageBytes: 0);
+    }
+
     public function testPersistentProfileDropsItsStaleCdpMarkerBeforeLaunch(): void
     {
         $directory = sys_get_temp_dir().DIRECTORY_SEPARATOR.'pam-browser-marker-'.bin2hex(random_bytes(8));

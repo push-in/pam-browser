@@ -37,6 +37,7 @@ final class Browser
                 $process->webSocketUrl ?? throw new BrowserException('The browser exposes no CDP endpoint.'),
                 $connector,
                 $options->timeoutSeconds,
+                $options->maxMessageBytes,
             );
         } catch (\Throwable $exception) {
             $process->close();

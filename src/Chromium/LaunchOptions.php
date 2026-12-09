@@ -16,6 +16,9 @@ final readonly class LaunchOptions
      *        any process that shares the host's loopback (a sidecar in the
      *        same pod), can then drive the browser and read what it can: keep
      *        it for tools that must attach from outside, on a host of one user.
+     * @param int $maxMessageBytes largest CDP message the transport accepts
+     *        (a screenshot or PDF of a tall page is one message); larger ones
+     *        are dropped with MessageTooLarge, and memory_limit can lower it
      */
     public function __construct(
         public ?string $executable = null,
@@ -24,9 +27,13 @@ final readonly class LaunchOptions
         public float $timeoutSeconds = 15.0,
         public array $arguments = [],
         public bool $remoteDebuggingPort = false,
+        public int $maxMessageBytes = 16_777_216,
     ) {
         if ($timeoutSeconds <= 0.0 || $timeoutSeconds > 300.0) {
             throw new BrowserException('Chromium launch timeout must be between 0 and 300 seconds.');
+        }
+        if ($maxMessageBytes < 1) {
+            throw new BrowserException('The CDP message limit must be at least one byte.');
         }
         foreach ($arguments as $argument) {
             if ($argument === '' || str_contains($argument, "\0")) {

@@ -95,7 +95,11 @@ final class BrowserProcess
                 $webSocketUrl = self::awaitEndpoint($process, $userDataDirectory, $options->timeoutSeconds);
             } else {
                 $webSocketUrl = null;
-                $pipe = new PipeTransport(new PamPipeStream($pipes[3], $pipes[4]), $options->timeoutSeconds);
+                $pipe = new PipeTransport(
+                    new PamPipeStream($pipes[3], $pipes[4]),
+                    $options->timeoutSeconds,
+                    $options->maxMessageBytes,
+                );
                 self::awaitPipe($process, $pipe, $options->timeoutSeconds);
             }
         } catch (\Throwable $exception) {
