@@ -47,8 +47,34 @@ try {
         throw new RuntimeException(sprintf('%.1f MiB of console events stayed in memory.', $retained / 1048576));
     }
 
+    // A fatal error skips destructors: the browser must not outlive PHP.
+    $child = proc_open([PHP_BINARY, __DIR__.'/fatal-child.php'], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    if (!is_resource($child)) {
+        throw new RuntimeException('Could not start the fatal error child.');
+    }
+    $profile = trim((string) fgets($pipes[1]));
+    $childOutput = stream_get_contents($pipes[2]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    $childExit = proc_close($child);
+    if ($profile === '' || $childExit === 0 || !str_contains((string) $childOutput, 'Allowed memory size')) {
+        throw new RuntimeException('The child did not launch Chrome and die of a fatal error.');
+    }
+    clearstatcache();
+    exec('pgrep -f '.escapeshellarg('--user-data-dir='.$profile), $running);
+    if ($running !== [] || is_dir($profile)) {
+        $left = is_dir($profile) ? array_slice(scandir($profile) ?: [], 2) : [];
+        exec('pkill -f '.escapeshellarg('--user-data-dir='.$profile));
+        throw new RuntimeException(sprintf(
+            'After the fatal error: %d Chrome process(es) still use %s, which still holds %s.',
+            count($running),
+            $profile,
+            implode(', ', $left) ?: 'nothing',
+        ));
+    }
+
     fwrite(STDOUT, sprintf(
-        "PAM Browser connected to %s, created target %s, evaluated JavaScript, delivered a PHP binding, survived a 20 MiB CDP message and kept %.1f MiB after 200 MiB of console events.\n",
+        "PAM Browser connected to %s, created target %s, evaluated JavaScript, delivered a PHP binding, survived a 20 MiB CDP message, kept %.1f MiB after 200 MiB of console events and closed Chrome after a fatal error.\n",
         $product,
         $page->targetId,
         $retained / 1048576,

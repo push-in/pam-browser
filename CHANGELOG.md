@@ -22,6 +22,16 @@ All notable changes to PAM Browser will be documented here.
   and an event larger than the budget only reaches the listeners. Before, 20
   `console.log()` calls of 10 MiB kept 200 MiB alive after they were handled.
   `new Connection($transport, maxQueuedEventBytes: 0)` keeps no events.
+- A PHP fatal error (memory_limit, max_execution_time) no longer leaves Chrome
+  running: destructors do not run after one, so `BrowserProcess` now also
+  closes its browsers from a shutdown function, in the process that launched
+  them (a forked child leaves its parent's browser alone).
+
+### Fixed
+
+- `close()` removes the temporary profile directory reliably. Chrome's helper
+  processes can still write to it for a moment after the browser exits, and a
+  single pass often left `Default/` behind in the system temporary directory.
 
 ### Changed
 
