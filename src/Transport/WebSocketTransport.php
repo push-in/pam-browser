@@ -14,16 +14,6 @@ final class WebSocketTransport implements Transport
 {
     private const ACCEPT_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
-    /**
-     * Memory a received message needs per byte of it while it is decoded:
-     * about two (the message plus its decoded copy), plus room for whoever
-     * reads the result.
-     */
-    private const int MEMORY_PER_MESSAGE_BYTE = 3;
-
-    /** Messages up to this size skip the memory_limit check. */
-    private const int MEMORY_CHECK_FROM_BYTES = 1_048_576;
-
     private string $buffer = '';
     private string $fragment = '';
     private bool $fragmenting = false;
@@ -105,13 +95,28 @@ final class WebSocketTransport implements Transport
         return $transport;
     }
 
+    /**
+     * @throws ProtocolException when the transport is closed, or when the
+     *         write fails or times out; the transport is then closed, because
+     *         part of the frame may be on the socket already and the next one
+     *         would be glued to it (the stream's error is the previous one)
+     */
     public function send(string $payload): void
     {
         $this->assertOpen();
-        $this->stream->write(
-            $this->codec->encodeClient(FrameType::Text, $payload),
-            $this->writeTimeoutSeconds,
-        );
+        try {
+            $this->stream->write(
+                $this->codec->encodeClient(FrameType::Text, $payload),
+                $this->writeTimeoutSeconds,
+            );
+        } catch (\Throwable $failure) {
+            $this->fail();
+            if ($failure instanceof ProtocolException || !$failure instanceof \RuntimeException) {
+                throw $failure;
+            }
+
+            throw new ProtocolException('Writing to the CDP WebSocket failed: '.$failure->getMessage(), 0, $failure);
+        }
     }
 
     /**
@@ -308,7 +313,7 @@ final class WebSocketTransport implements Transport
                 }
 
                 $messageBytes = ($this->dropping ? $this->droppedBytes : strlen($this->fragment)) + $header->payloadBytes;
-                $limit = $this->dropping ? $this->dropLimit : $this->messageLimit($messageBytes);
+                $limit = $this->dropping ? $this->dropLimit : MessageLimit::bytes($messageBytes, $this->maxPayloadBytes);
                 if ($this->dropping || $messageBytes > $limit) {
                     if (!$this->dropping) {
                         $this->dropping = true;
@@ -334,26 +339,6 @@ final class WebSocketTransport implements Transport
 
             return new Frame($header->type, $payload, $header->final);
         }
-    }
-
-    /**
-     * The largest message this transport accepts now: the configured byte
-     * limit, lowered when PHP's memory_limit leaves no room to decode a
-     * message of that size. A process that runs out of memory dies with a
-     * fatal error, and the browser it started keeps running.
-     */
-    private function messageLimit(int $messageBytes): int
-    {
-        if ($messageBytes <= self::MEMORY_CHECK_FROM_BYTES || $messageBytes > $this->maxPayloadBytes) {
-            return $this->maxPayloadBytes;
-        }
-        $setting = (string) ini_get('memory_limit');
-        $memoryLimit = $setting === '' ? -1 : ini_parse_quantity($setting);
-        if ($memoryLimit <= 0) {
-            return $this->maxPayloadBytes;
-        }
-
-        return min($this->maxPayloadBytes, intdiv(max(0, $memoryLimit - memory_get_usage()), self::MEMORY_PER_MESSAGE_BYTE));
     }
 
     /** Assembles data frames, whose order and size nextFrame() already checked. */

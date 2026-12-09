@@ -20,6 +20,9 @@
     "require": {
         "php": "^8.5"
     },
+    "conflict": {
+        "pushinbr/pam-crawl-browser": "<0.1.6"
+    },
     "autoload": {
         "psr-4": {
             "Pam\\Browser\\": "src/"
@@ -40,10 +43,12 @@
         "test": "phpunit --configuration=phpunit.xml",
         "test:legacy": "php tests/run.php",
         "test:integration": "pam tests/integration/chromium.php",
+        "test:integration:php": "php tests/integration/stock-php.php",
         "verify": [
             "@analyse",
             "@test",
-            "@test:integration"
+            "@test:integration",
+            "@test:integration:php"
         ]
     },
     "require-dev": {

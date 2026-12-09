@@ -3,11 +3,29 @@
 declare(strict_types=1);
 
 use Pam\Browser\Browser;
+use Pam\Browser\Chromium\LaunchOptions;
+use Pam\Browser\Exception\MessageTooLarge;
 
 require dirname(__DIR__).'/bootstrap.php';
 
 $browser = Browser::launch();
 try {
+    // CDP runs over the browser's pipe: no debugging port for other local
+    // accounts or a sidecar sharing the loopback to find.
+    $listening = listeningTcpSockets($browser->profileDirectory());
+    if ($listening !== [] || is_file($browser->profileDirectory().'/DevToolsActivePort')) {
+        throw new RuntimeException('The browser listens on TCP: '.implode(', ', $listening));
+    }
+    // The same check sees the port of a browser launched with one.
+    $withPort = Browser::launch(new LaunchOptions(remoteDebuggingPort: true));
+    try {
+        if (listeningTcpSockets($withPort->profileDirectory()) === []) {
+            throw new RuntimeException('The TCP check did not find the debugging port it exists for.');
+        }
+    } finally {
+        $withPort->close();
+    }
+
     $version = $browser->version();
     $product = $version['product'] ?? null;
     if (!is_string($product) || !str_contains($product, 'Chrome')) {
@@ -37,6 +55,25 @@ try {
     $logged = $page->evaluate('console.log("x".repeat(20 * 1024 * 1024)); "logged"');
     if ($logged !== 'logged' || $page->evaluate('6 * 7') !== 42) {
         throw new RuntimeException('The connection did not survive a CDP message over the byte limit.');
+    }
+
+    // LaunchOptions::$maxMessageBytes reaches the pipe: a result over the
+    // default limit fails there and arrives whole with a higher one.
+    $big = 'const s = "y".repeat(20 * 1024 * 1024); s';
+    try {
+        $page->evaluate($big);
+        throw new RuntimeException('A 20 MiB result went through the default 16 MiB limit.');
+    } catch (MessageTooLarge) {
+    }
+    $roomy = Browser::launch(new LaunchOptions(maxMessageBytes: 64 * 1024 * 1024));
+    try {
+        $result = $roomy->newPage()->evaluate($big);
+        if (!is_string($result) || strlen($result) !== 20 * 1024 * 1024) {
+            throw new RuntimeException('A 20 MiB result did not arrive whole under a 64 MiB limit.');
+        }
+        unset($result);
+    } finally {
+        $roomy->close();
     }
 
     // Events larger than the event queue budget (8 MiB) reach listeners only.
@@ -83,7 +120,7 @@ try {
     }
 
     fwrite(STDOUT, sprintf(
-        "PAM Browser connected to %s, created target %s, evaluated JavaScript, delivered a PHP binding, survived a 20 MiB CDP message, kept %.1f MiB after 200 MiB of console events and closed Chrome after a fatal error.\n",
+        "PAM Browser connected to %s over its CDP pipe (no TCP listener), created target %s, evaluated JavaScript, delivered a PHP binding, survived a 20 MiB CDP message, received one under a 64 MiB limit, kept %.1f MiB after 200 MiB of console events and closed Chrome after a fatal error.\n",
         $product,
         $page->targetId,
         $retained / 1048576,
@@ -117,4 +154,35 @@ function processesUsing(string $profile): array
     }
 
     return array_map(intval(...), preg_split('/\s+/', trim($listed), -1, PREG_SPLIT_NO_EMPTY) ?: []);
+}
+
+/**
+ * Local addresses (hex, as in /proc/net/tcp*) of the TCP sockets in LISTEN
+ * state that a process of the browser holds open.
+ *
+ * @return list<string>
+ */
+function listeningTcpSockets(string $profile): array
+{
+    $sockets = [];
+    foreach (processesUsing($profile) as $pid) {
+        foreach (glob("/proc/{$pid}/fd/*") ?: [] as $descriptor) {
+            $target = @readlink($descriptor);
+            if (is_string($target) && preg_match('/^socket:\[(\d+)\]$/', $target, $match) === 1) {
+                $sockets[$match[1]] = true;
+            }
+        }
+    }
+    $listening = [];
+    foreach (['/proc/net/tcp', '/proc/net/tcp6'] as $table) {
+        foreach (array_slice(file($table) ?: [], 1) as $line) {
+            $fields = preg_split('/\s+/', trim($line)) ?: [];
+            // st 0A is LISTEN; the ninth field after the slot is the inode.
+            if (($fields[3] ?? '') === '0A' && isset($sockets[$fields[9] ?? ''])) {
+                $listening[] = $fields[1];
+            }
+        }
+    }
+
+    return $listening;
 }

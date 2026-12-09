@@ -6,7 +6,7 @@
 </picture>
 
 **Drive Chrome and Chromium from typed PHP, straight over the DevTools Protocol.**<br>
-PAM supervises the browser process and speaks CDP over its own WebSocket transport. Node.js, npm, Puppeteer and Playwright are never installed.
+PAM supervises the browser process and speaks CDP over the browser's own pipe, which no other process can reach. Node.js, npm, Puppeteer and Playwright are never installed.
 
 [![Packagist](https://img.shields.io/packagist/v/pushinbr/pam-browser?label=packagist&color=f53003)](https://packagist.org/packages/pushinbr/pam-browser)
 [![Latest release](https://img.shields.io/github/v/release/push-in/pam-browser?label=release&color=e3a008)](https://github.com/push-in/pam-browser/releases/latest)
@@ -63,7 +63,7 @@ try {
 }
 ```
 
-Adapted from [`tests/integration/chromium.php`](tests/integration/chromium.php), the live Chromium gate. `Browser::launch()` accepts `Pam\Browser\Chromium\LaunchOptions` (executable, user data directory for a persistent profile, headless, timeout, extra arguments).
+Adapted from [`tests/integration/chromium.php`](tests/integration/chromium.php), the live Chromium gate. `Browser::launch()` accepts `Pam\Browser\Chromium\LaunchOptions` (executable, user data directory for a persistent profile, headless, timeout, extra arguments, and the [debugging port](#cdp-pipe) only when a tool must attach from outside).
 
 <a id="platform-support"></a>
 ## <picture><img src=".github/assets/icons/grid.svg" width="22" height="22" alt=""></picture> Platform support
@@ -71,7 +71,7 @@ Adapted from [`tests/integration/chromium.php`](tests/integration/chromium.php),
 | Platform | Support | Notes |
 | --- | --- | --- |
 | PAM runtime host | Chrome or Chromium installed | Found on `PATH` (`google-chrome-stable`, `google-chrome`, `chromium`, `chromium-browser`, `chrome`), or set `PAM_CHROME_PATH` / `LaunchOptions::executable` |
-| PHP | 8.5+ | From `composer.json` |
+| PHP | 8.5+ | From `composer.json`. `BrowserProcess` and its CDP pipe also run on stock PHP; `WebSocketTransport::connect()` without a connector needs the PAM runtime |
 
 <a id="what-it-covers"></a>
 ## <picture><img src=".github/assets/icons/browser.svg" width="22" height="22" alt=""></picture> What it covers
@@ -79,7 +79,7 @@ Adapted from [`tests/integration/chromium.php`](tests/integration/chromium.php),
 | Layer | Classes |
 | --- | --- |
 | Protocol codec and event routing | `Protocol\Command`, `Protocol\Response`, `Protocol\Event`, `Connection` (`command`, `on`, `waitForEvent`, `pump`) |
-| PAM-native WebSocket transport | `Transport\WebSocketTransport`, `WebSocket\FrameCodec` (no third-party WebSocket dependency) |
+| CDP transports | `Transport\PipeTransport` (the browser's pipe, the default), `Transport\WebSocketTransport` and `WebSocket\FrameCodec` (a debugging port; no third-party WebSocket dependency) |
 | Supervised Chrome/Chromium lifecycle | `Chromium\BrowserProcess`, `Chromium\LaunchOptions`, `Chromium\ExecutableLocator`, persistent profiles |
 | Browser and pages | `Browser` (`launch`, `version`, `newPage`, `createTarget`, `close`), `Page` (`navigate`, `evaluate`, `waitForFunction`, `exposeBinding`, `addScriptOnNewDocument`, `captureScreenshot`, `setUserAgent`, `authenticate`, `serveDocument`, `captureDocument`) |
 
@@ -90,10 +90,17 @@ The browser itself remains an external Chrome/Chromium process. JavaScript may b
 
 The pages you open decide how large Chrome's CDP messages get: a `console.log()` of a long string, a big request body, a full-page screenshot. PAM Browser keeps them from taking the PHP process down:
 
-- **Message limit.** `WebSocketTransport::connect()` takes `maxPayloadBytes` (16 MiB by default; `Browser::launch()` uses the default). A message over it is discarded as it arrives, without being buffered, and `receive()` throws `Exception\MessageTooLarge` once; the connection stays usable. The limit is also lowered while PHP's `memory_limit` has no room to decode a message that large (about 3 bytes per message byte), so a big message ends in `MessageTooLarge` instead of a fatal "Allowed memory size exhausted" error.
+- **Message limit.** `PipeTransport` and `WebSocketTransport::connect()` take `maxPayloadBytes` (16 MiB by default); for a browser you launch, `new LaunchOptions(maxMessageBytes: …)` sets it, for example to receive full-page screenshots or PDFs of tall pages. A message over it is discarded as it arrives, without being buffered, and `receive()` throws `Exception\MessageTooLarge` once; the connection stays usable. The limit is also lowered while PHP's `memory_limit` has no room to decode a message that large (about 3 bytes per message byte), so a big message ends in `MessageTooLarge` instead of a fatal "Allowed memory size exhausted" error.
 - **What `Connection` does with it.** A command whose response was dropped throws `MessageTooLarge` (its `commandId()`, `bytes`, `limit` and first bytes in `prefix`); a dropped event reaches no listener and is skipped.
 - **Event queue.** `waitForEvent()` also finds events that arrived before it was called, from a queue limited to 256 events per method and to `Connection::DEFAULT_MAX_QUEUED_EVENT_BYTES` (8 MiB) of decoded events; the oldest go first. An event larger than the budget still reaches the listeners. `new Connection($transport, maxQueuedEventBytes: 0)` keeps no events, for clients that only use listeners.
-- **Framing errors** (a masked server frame, an unknown opcode, a broken fragment sequence) close the connection: later calls throw instead of repeating the same error.
+- **Framing errors** (a masked server frame, an unknown opcode, a broken fragment sequence) close a WebSocket connection: later calls throw instead of repeating the same error. On the pipe, a message ends at its NUL byte, and a browser that closes the pipe closes the transport.
+
+<a id="cdp-pipe"></a>
+### The CDP pipe
+
+`Browser::launch()` starts Chrome with `--remote-debugging-pipe`: the browser reads CDP from its file descriptor 3 and writes to its descriptor 4, two pipes that only the PHP process that launched it holds. No port is opened and no `DevToolsActivePort` file is written. The live gate checks that no process of the browser listens on TCP. In the PAM runtime the pipes are non-blocking PAM streams; on stock PHP, `BrowserProcess` drives them with `stream_select()` (`Transport\NativePipeStream`), so tools that launch Chrome outside PAM, such as PAM Crawl Browser, get the pipe too (`composer test:integration:php` checks it).
+
+A debugging port has no authentication and is open to the whole host: any local account, or a process that shares the loopback (a sidecar in the same pod), can find it and drive the browser as your application's user, opening `file://` pages, saving downloads and reading the cookies of the sites it is logged into. `new LaunchOptions(remoteDebuggingPort: true)` still opens one on 127.0.0.1, for tools that must attach from outside; use it only on a host that runs nothing else. Extra `arguments` cannot choose the transport: `--remote-debugging-*` switches are refused.
 
 <a id="verification"></a>
 ## <picture><img src=".github/assets/icons/flask.svg" width="22" height="22" alt=""></picture> Verification

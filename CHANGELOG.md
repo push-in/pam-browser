@@ -2,6 +2,73 @@
 
 All notable changes to PAM Browser will be documented here.
 
+## 1.1.0 - 2026-12-09
+
+### Security
+
+- `Browser::launch()` speaks CDP over the browser's pipe
+  (`--remote-debugging-pipe`, the new `Transport\PipeTransport`) instead of a
+  debugging port on 127.0.0.1. The port had no authentication and is open to
+  the whole host: any local account, or a process that shares the loopback (a
+  sidecar in the same pod), could find it and drive the browser as the
+  application's user, opening `file://` pages, saving downloads and reading the
+  cookies and pages of the sites it was logged into, such as the persistent
+  profiles of PAM Telegram Web and PAM WhatsApp Web. Only the PHP process that
+  launched the browser holds the pipe. Code that uses `Browser` changes
+  nothing.
+- A PHP process killed outright (`SIGKILL`, the out-of-memory killer) no longer
+  leaves Chrome running: the pipe closes with it, and Chrome quits on its own
+  (measured: all of its processes gone 0.12 s after the kill; with the port,
+  they kept running).
+
+### Changed
+
+- `LaunchOptions::$remoteDebuggingPort` (default `false`) opens the debugging
+  port as before, for tools that must attach from outside. `BrowserProcess`
+  follows it: without it, `BrowserProcess::$webSocketUrl` is `null` and
+  `BrowserProcess::pipeTransport()` returns the transport, after the browser
+  answered over it. Code that connected to `$webSocketUrl` itself passes
+  `remoteDebuggingPort: true`.
+- `LaunchOptions::$arguments` refuses `--remote-debugging-*` switches: they
+  would open a port behind the default.
+- On stock PHP, where `Pam\Stream` does not exist, `BrowserProcess` drives
+  the pipe with `stream_select()` (the new `Transport\NativePipeStream`), so
+  tools that launch Chrome outside the PAM runtime get the pipe as well.
+- `LaunchOptions::$maxMessageBytes` (default 16 MiB, as before) sets the
+  largest CDP message the launched browser's transport accepts, on the pipe
+  and on the port. Before, a higher limit meant building your own
+  `WebSocketTransport` from `$webSocketUrl`.
+- `Exception\MessageTooLarge` speaks of a CDP message: both transports throw
+  it, with the same 16 MiB default limit and `memory_limit` check.
+
+### Fixed
+
+- A `send()` that fails or times out halfway through a message closes the
+  transport, on the pipe and on the WebSocket: part of the message could
+  already be on the wire, and the next command would have been glued to it.
+  The failure reaches the caller as a `ProtocolException` (still a
+  `RuntimeException`, with the stream's error as the previous exception), so
+  clients that treat it as a lost connection see it as one; later calls throw
+  `ProtocolException` too. A failed read on the pipe closes it the same way.
+
+### Upgrading
+
+- `pushinbr/pam-crawl-browser` 0.1.5 and older read
+  `BrowserProcess::$webSocketUrl`, which is now `null` by default, so this
+  release conflicts with them: Composer keeps them on 1.0.4 until you update
+  both (`composer update pushinbr/pam-browser pushinbr/pam-crawl-browser`).
+  pam-crawl-browser 0.1.6 drives Chrome over the pipe.
+- Code that launches with `BrowserProcess::launch()` and connects to
+  `$webSocketUrl` itself has two options:
+  - take the pipe: `$process->pipeTransport()` is a `Transport` the browser
+    already answered on, ready for `new Connection($transport)` or your own
+    CDP client;
+  - or keep the port with `new LaunchOptions(remoteDebuggingPort: true)`, and
+    accept that every local account can reach it.
+- Code that passed `--remote-debugging-port` (or another
+  `--remote-debugging-*` switch) in `LaunchOptions::$arguments` now gets a
+  `BrowserException`; use `remoteDebuggingPort: true`.
+
 ## 1.0.4 - 2026-12-09
 
 ### Security
