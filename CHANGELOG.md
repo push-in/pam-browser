@@ -2,7 +2,7 @@
 
 All notable changes to PAM Browser will be documented here.
 
-## 1.0.4 - Unreleased
+## 1.0.4 - 2026-12-09
 
 ### Security
 
