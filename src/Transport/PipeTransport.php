@@ -41,13 +41,26 @@ final class PipeTransport implements Transport
         }
     }
 
+    /**
+     * @throws ProtocolException when the transport is closed, or for a payload
+     *         with a NUL byte (nothing is written then)
+     * @throws \Throwable from the stream when the write fails or times out;
+     *         the transport is then closed, because part of the message may
+     *         be on the pipe already and the next one would be glued to it
+     */
     public function send(string $payload): void
     {
         $this->assertOpen();
         if (str_contains($payload, "\0")) {
             throw new ProtocolException('A CDP message cannot contain a NUL byte: it ends messages on the pipe.');
         }
-        $this->stream->write($payload."\0", $this->writeTimeoutSeconds);
+        try {
+            $this->stream->write($payload."\0", $this->writeTimeoutSeconds);
+        } catch (\Throwable $failure) {
+            $this->shut();
+
+            throw $failure;
+        }
     }
 
     /**

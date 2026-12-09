@@ -34,6 +34,31 @@ All notable changes to PAM Browser will be documented here.
 - `Exception\MessageTooLarge` speaks of a CDP message: both transports throw
   it, with the same 16 MiB default limit and `memory_limit` check.
 
+### Fixed
+
+- A `send()` that fails or times out halfway through a message closes the
+  transport, on the pipe and on the WebSocket: part of the message could
+  already be on the wire, and the next command would have been glued to it.
+  The failure still reaches the caller; later calls throw `ProtocolException`.
+
+### Upgrading
+
+- `pushinbr/pam-crawl-browser` 0.1.5 and older read
+  `BrowserProcess::$webSocketUrl`, which is now `null` by default, so this
+  release conflicts with them: Composer keeps them on 1.0.4 until you update
+  both (`composer update pushinbr/pam-browser pushinbr/pam-crawl-browser`).
+  pam-crawl-browser 0.1.6 drives Chrome over the pipe.
+- Code that launches with `BrowserProcess::launch()` and connects to
+  `$webSocketUrl` itself has two options:
+  - take the pipe: `$process->pipeTransport()` is a `Transport` the browser
+    already answered on, ready for `new Connection($transport)` or your own
+    CDP client;
+  - or keep the port with `new LaunchOptions(remoteDebuggingPort: true)`, and
+    accept that every local account can reach it.
+- Code that passed `--remote-debugging-port` (or another
+  `--remote-debugging-*` switch) in `LaunchOptions::$arguments` now gets a
+  `BrowserException`; use `remoteDebuggingPort: true`.
+
 ## 1.0.4 - 2026-12-09
 
 ### Security

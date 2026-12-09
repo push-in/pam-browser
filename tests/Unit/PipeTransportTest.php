@@ -38,6 +38,30 @@ final class PipeTransportTest extends TestCase
         }
     }
 
+    public function testAWriteThatFailsHalfwayClosesTheTransportSoNoMessageIsGluedToTheRest(): void
+    {
+        $stream = new ScriptedPipeStream([]);
+        $transport = new PipeTransport($stream);
+        $stream->writeFailsAfterBytes = 5;
+
+        try {
+            $transport->send('{"id":1,"method":"Page.captureScreenshot"}');
+            self::fail('the write failure reaches the caller');
+        } catch (\RuntimeException $failure) {
+            self::assertSame('write timed out', $failure->getMessage());
+        }
+        self::assertTrue($transport->isClosed());
+        self::assertSame(1, $stream->closes);
+
+        $stream->writeFailsAfterBytes = null;
+        try {
+            $transport->send('{"id":2,"method":"Browser.getVersion"}');
+            self::fail('a closed transport refuses to send');
+        } catch (ProtocolException) {
+        }
+        self::assertSame('{"id"', $stream->written, 'nothing was glued to the half-written message');
+    }
+
     public function testMessagesAreSplitAtNulBytesWhateverTheChunksAre(): void
     {
         $transport = new PipeTransport(new ScriptedPipeStream([
@@ -176,6 +200,8 @@ final class ScriptedPipeStream implements PipeStream
     public string $written = '';
     public bool $closed = false;
     public int $closes = 0;
+    /** The next write puts this many bytes on the pipe, then times out. */
+    public ?int $writeFailsAfterBytes = null;
     private bool $ended = false;
 
     /** @param iterable<string> $chunks */
@@ -202,6 +228,11 @@ final class ScriptedPipeStream implements PipeStream
 
     public function write(string $data, float $timeoutSeconds): int
     {
+        if ($this->writeFailsAfterBytes !== null) {
+            $this->written .= substr($data, 0, $this->writeFailsAfterBytes);
+
+            throw new \RuntimeException('write timed out');
+        }
         $this->written .= $data;
 
         return strlen($data);

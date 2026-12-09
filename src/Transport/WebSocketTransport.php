@@ -95,13 +95,24 @@ final class WebSocketTransport implements Transport
         return $transport;
     }
 
+    /**
+     * @throws \Throwable from the stream when the write fails or times out;
+     *         the transport is then closed, because part of the frame may be
+     *         on the socket already and the next one would be glued to it
+     */
     public function send(string $payload): void
     {
         $this->assertOpen();
-        $this->stream->write(
-            $this->codec->encodeClient(FrameType::Text, $payload),
-            $this->writeTimeoutSeconds,
-        );
+        try {
+            $this->stream->write(
+                $this->codec->encodeClient(FrameType::Text, $payload),
+                $this->writeTimeoutSeconds,
+            );
+        } catch (\Throwable $failure) {
+            $this->fail();
+
+            throw $failure;
+        }
     }
 
     /**

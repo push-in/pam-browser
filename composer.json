@@ -20,6 +20,9 @@
     "require": {
         "php": "^8.5"
     },
+    "conflict": {
+        "pushinbr/pam-crawl-browser": "<0.1.6"
+    },
     "autoload": {
         "psr-4": {
             "Pam\\Browser\\": "src/"
