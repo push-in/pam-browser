@@ -50,8 +50,9 @@ final class WebSocketTransportTest extends TestCase
         try {
             $transport->send('{"id":1,"method":"Page.captureScreenshot"}');
             self::fail('the write failure reaches the caller');
-        } catch (\RuntimeException $failure) {
-            self::assertSame('Unable to write to stream.', $failure->getMessage());
+        } catch (ProtocolException $failure) {
+            self::assertSame('Writing to the CDP WebSocket failed: Unable to write to stream.', $failure->getMessage());
+            self::assertInstanceOf(\RuntimeException::class, $failure->getPrevious());
         }
         self::assertTrue($stream->closed);
 

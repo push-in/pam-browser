@@ -46,7 +46,10 @@ All notable changes to PAM Browser will be documented here.
 - A `send()` that fails or times out halfway through a message closes the
   transport, on the pipe and on the WebSocket: part of the message could
   already be on the wire, and the next command would have been glued to it.
-  The failure still reaches the caller; later calls throw `ProtocolException`.
+  The failure reaches the caller as a `ProtocolException` (still a
+  `RuntimeException`, with the stream's error as the previous exception), so
+  clients that treat it as a lost connection see it as one; later calls throw
+  `ProtocolException` too. A failed read on the pipe closes it the same way.
 
 ### Upgrading
 

@@ -96,9 +96,10 @@ final class WebSocketTransport implements Transport
     }
 
     /**
-     * @throws \Throwable from the stream when the write fails or times out;
-     *         the transport is then closed, because part of the frame may be
-     *         on the socket already and the next one would be glued to it
+     * @throws ProtocolException when the transport is closed, or when the
+     *         write fails or times out; the transport is then closed, because
+     *         part of the frame may be on the socket already and the next one
+     *         would be glued to it (the stream's error is the previous one)
      */
     public function send(string $payload): void
     {
@@ -110,8 +111,11 @@ final class WebSocketTransport implements Transport
             );
         } catch (\Throwable $failure) {
             $this->fail();
+            if ($failure instanceof ProtocolException || !$failure instanceof \RuntimeException) {
+                throw $failure;
+            }
 
-            throw $failure;
+            throw new ProtocolException('Writing to the CDP WebSocket failed: '.$failure->getMessage(), 0, $failure);
         }
     }
 

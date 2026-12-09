@@ -42,11 +42,12 @@ final class PipeTransport implements Transport
     }
 
     /**
-     * @throws ProtocolException when the transport is closed, or for a payload
-     *         with a NUL byte (nothing is written then)
-     * @throws \Throwable from the stream when the write fails or times out;
-     *         the transport is then closed, because part of the message may
-     *         be on the pipe already and the next one would be glued to it
+     * @throws ProtocolException when the transport is closed, for a payload
+     *         with a NUL byte (nothing is written then),
+     *         or when the write fails or times out; the transport is then
+     *         closed, because part of the message may be on the pipe already
+     *         and the next one would be glued to it (the stream's error is
+     *         the previous exception)
      */
     public function send(string $payload): void
     {
@@ -59,7 +60,7 @@ final class PipeTransport implements Transport
         } catch (\Throwable $failure) {
             $this->shut();
 
-            throw $failure;
+            throw self::ioFailure('Writing to the CDP pipe failed', $failure);
         }
     }
 
@@ -70,7 +71,8 @@ final class PipeTransport implements Transport
      * @throws MessageTooLarge once per message over the byte limit, after its
      *         last byte was read and discarded; the transport stays usable
      * @throws ProtocolException for a message that is not valid UTF-8 (that
-     *         message is skipped)
+     *         message is skipped), or when reading fails (the transport is
+     *         then closed)
      */
     public function receive(float $timeoutSeconds): ?string
     {
@@ -87,7 +89,13 @@ final class PipeTransport implements Transport
             if ($remaining <= 0) {
                 return null;
             }
-            $chunk = $this->stream->read(self::READ_BYTES, $remaining);
+            try {
+                $chunk = $this->stream->read(self::READ_BYTES, $remaining);
+            } catch (\Throwable $failure) {
+                $this->shut();
+
+                throw self::ioFailure('Reading from the CDP pipe failed', $failure);
+            }
             if ($chunk === '') {
                 if ($this->stream->ended()) {
                     // What is left is a message the browser never ended.
@@ -183,6 +191,19 @@ final class PipeTransport implements Transport
         } catch (\Throwable) {
             // The browser may already have closed its end; the transport is closed either way.
         }
+    }
+
+    /**
+     * A stream error as a ProtocolException, which clients already treat as a
+     * lost connection; it stays a RuntimeException for older catch blocks.
+     */
+    private static function ioFailure(string $what, \Throwable $failure): \Throwable
+    {
+        if ($failure instanceof ProtocolException || !$failure instanceof \RuntimeException) {
+            return $failure;
+        }
+
+        return new ProtocolException($what.': '.$failure->getMessage(), 0, $failure);
     }
 
     private function validateUtf8(string $payload): string

@@ -47,8 +47,9 @@ final class PipeTransportTest extends TestCase
         try {
             $transport->send('{"id":1,"method":"Page.captureScreenshot"}');
             self::fail('the write failure reaches the caller');
-        } catch (\RuntimeException $failure) {
-            self::assertSame('write timed out', $failure->getMessage());
+        } catch (ProtocolException $failure) {
+            self::assertSame('Writing to the CDP pipe failed: write timed out', $failure->getMessage());
+            self::assertInstanceOf(\RuntimeException::class, $failure->getPrevious());
         }
         self::assertTrue($transport->isClosed());
         self::assertSame(1, $stream->closes);
@@ -60,6 +61,23 @@ final class PipeTransportTest extends TestCase
         } catch (ProtocolException) {
         }
         self::assertSame('{"id"', $stream->written, 'nothing was glued to the half-written message');
+    }
+
+    public function testAReadThatFailsClosesTheTransportWithAProtocolException(): void
+    {
+        $stream = new ScriptedPipeStream(["{\"id\":1,\"result\":{}}\0"]);
+        $transport = new PipeTransport($stream);
+
+        self::assertSame('{"id":1,"result":{}}', $transport->receive(1.0));
+        $stream->readFailure = new \RuntimeException('Unable to read from stream.');
+        try {
+            $transport->receive(1.0);
+            self::fail('the read failure reaches the caller');
+        } catch (ProtocolException $failure) {
+            self::assertSame('Reading from the CDP pipe failed: Unable to read from stream.', $failure->getMessage());
+        }
+        self::assertTrue($transport->isClosed());
+        self::assertSame(1, $stream->closes);
     }
 
     public function testMessagesAreSplitAtNulBytesWhateverTheChunksAre(): void
@@ -202,6 +220,8 @@ final class ScriptedPipeStream implements PipeStream
     public int $closes = 0;
     /** The next write puts this many bytes on the pipe, then times out. */
     public ?int $writeFailsAfterBytes = null;
+    /** The next read throws this. */
+    public ?\Throwable $readFailure = null;
     private bool $ended = false;
 
     /** @param iterable<string> $chunks */
@@ -214,6 +234,9 @@ final class ScriptedPipeStream implements PipeStream
 
     public function read(int $length, float $timeoutSeconds): string
     {
+        if ($this->readFailure !== null) {
+            throw $this->readFailure;
+        }
         \assert($this->chunks instanceof \Iterator);
         if (!$this->chunks->valid()) {
             $this->ended = $this->endsAfterScript;
