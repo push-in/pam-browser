@@ -8,6 +8,7 @@ use Pam\Browser\Chromium\BrowserProcess;
 use Pam\Browser\Chromium\LaunchOptions;
 use Pam\Browser\Chromium\StderrLog;
 use Pam\Browser\Exception\BrowserException;
+use Pam\Browser\Transport\PipeTransport;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresOperatingSystemFamily;
 use PHPUnit\Framework\TestCase;
@@ -130,11 +131,54 @@ final class LaunchFailureTest extends TestCase
         self::assertSame("red done now\nbell", $stderr);
     }
 
-    public function testAnExitWithoutStderrSaysOnlyHowItEnded(): void
+    public function testAnExitWithoutStderrPointsToTheLogLevel(): void
     {
         $message = $this->launchFailure($this->fake('exit 127'), true);
 
+        self::assertSame(
+            'Chrome/Chromium exited before exposing CDP: exit code 127. It wrote nothing to stderr: PAM Browser starts'
+            .' it with --log-level=3 (fatal errors only); pass --log-level=0 in LaunchOptions::$arguments to see its'
+            .' other errors, such as a missing display.',
+            $message,
+        );
+    }
+
+    public function testAnExitWithoutStderrUnderTheCallersLogLevelSaysOnlyHowItEnded(): void
+    {
+        $message = $this->launchFailure($this->fake('exit 127'), true, arguments: ['--log-level=0']);
+
         self::assertSame('Chrome/Chromium exited before exposing CDP: exit code 127.', $message);
+    }
+
+    public function testTheBrowserGetsOnlyFatalLogsByDefault(): void
+    {
+        $stderr = self::stderrOf($this->launchFailure($this->fake('for a; do echo "$a"; done >&2; exit 1'), false));
+
+        self::assertContains('--log-level=3', explode("\n", $stderr));
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function loggingSwitches(): iterable
+    {
+        yield 'level' => ['--log-level=0'];
+        yield 'one dash' => ['-log-level=1'];
+        yield 'upper case' => ['--Log-Level=2'];
+        yield 'enable logging' => ['--enable-logging=stderr'];
+        yield 'enable logging bare' => ['--enable-logging'];
+    }
+
+    #[DataProvider('loggingSwitches')]
+    public function testTheCallersLoggingSwitchReplacesTheDefault(string $switch): void
+    {
+        $stderr = self::stderrOf($this->launchFailure(
+            $this->fake('for a; do echo "$a"; done >&2; exit 1'),
+            false,
+            arguments: [$switch],
+        ));
+
+        $arguments = explode("\n", $stderr);
+        self::assertNotContains('--log-level=3', $arguments);
+        self::assertContains($switch, $arguments);
     }
 
     public function testACallersProfileOnlyHoldsWhatTheBrowserWrote(): void
@@ -170,6 +214,34 @@ final class LaunchFailureTest extends TestCase
 
         self::assertDirectoryDoesNotExist($profile);
         $this->assertNoLogLeft();
+    }
+
+    public function testABrowserGoneBeforeTheFirstRequestStillSaysWhy(): void
+    {
+        $stderr = StderrLog::open();
+        $process = proc_open(
+            [$this->fake('exec 3<&- 4>&-; echo "gone early" >&2; exit 2')],
+            [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'a'], 2 => $stderr->descriptor(), 3 => ['pipe', 'r'], 4 => ['pipe', 'w']],
+            $pipes,
+        );
+        self::assertIsResource($process);
+        // Only once it has exited does PHP write Browser.getVersion, into a closed pipe.
+        $deadline = microtime(true) + 5.0;
+        while (is_resource($process) && proc_get_status($process)['running'] && microtime(true) < $deadline) {
+            usleep(10_000);
+        }
+        $streamFor = new \ReflectionMethod(BrowserProcess::class, 'pipeStream');
+        $pipe = new PipeTransport($streamFor->invoke(null, $pipes[3], $pipes[4]), 5.0, 1_048_576);
+        try {
+            (new \ReflectionMethod(BrowserProcess::class, 'awaitPipe'))->invoke(null, $process, $pipe, 5.0, $stderr);
+            self::fail('The launch did not fail.');
+        } catch (BrowserException $exception) {
+            self::assertSame("Chrome/Chromium exited before exposing CDP: exit code 2. Its stderr ended with:\ngone early", $exception->getMessage());
+        } finally {
+            $pipe->close();
+            proc_close($process);
+            $stderr->close();
+        }
     }
 
     public function testTheTailStartsOnAWholeCharacterAndLine(): void
@@ -223,13 +295,15 @@ final class LaunchFailureTest extends TestCase
             SH);
     }
 
-    private function launchFailure(string $executable, bool $port, ?string $profile = null): string
+    /** @param list<string> $arguments */
+    private function launchFailure(string $executable, bool $port, ?string $profile = null, array $arguments = []): string
     {
         try {
             $process = BrowserProcess::launch(new LaunchOptions(
                 executable: $executable,
                 userDataDirectory: $profile,
                 timeoutSeconds: 5.0,
+                arguments: $arguments,
                 remoteDebuggingPort: $port,
             ));
         } catch (BrowserException $exception) {

@@ -84,6 +84,27 @@ try {
         throw new RuntimeException(sprintf('%.1f MiB of console events stayed in memory.', $retained / 1048576));
     }
 
+    // Chrome's stderr goes to a file that lives as long as the browser. A page
+    // can make Chrome log an ERROR line per failed TLS handshake, in a loop:
+    // with the default --log-level=3 nothing is written; with Chrome's own
+    // level (0) the same page writes hundreds of KB in a few seconds, which
+    // proves the page did provoke them.
+    [$tls, $tlsPort] = untrustedTlsServer();
+    try {
+        $quiet = stderrBytesAfterHandshakeFailures(Browser::launch(), $tlsPort);
+        $chatty = stderrBytesAfterHandshakeFailures(Browser::launch(new LaunchOptions(arguments: ['--log-level=0'])), $tlsPort);
+    } finally {
+        proc_terminate($tls);
+        proc_close($tls);
+    }
+    if ($quiet > 4096 || $chatty < 16384) {
+        throw new RuntimeException(sprintf(
+            'Failed TLS handshakes wrote %d bytes of stderr by default and %d with --log-level=0.',
+            $quiet,
+            $chatty,
+        ));
+    }
+
     // A fatal error skips destructors: the browser must not outlive PHP.
     // The child's stderr goes to a file: a Chrome that outlives the child
     // inherits it, and reading a pipe to its end would then never return.
@@ -120,13 +141,92 @@ try {
     }
 
     fwrite(STDOUT, sprintf(
-        "PAM Browser connected to %s over its CDP pipe (no TCP listener), created target %s, evaluated JavaScript, delivered a PHP binding, survived a 20 MiB CDP message, received one under a 64 MiB limit, kept %.1f MiB after 200 MiB of console events and closed Chrome after a fatal error.\n",
+        "PAM Browser connected to %s over its CDP pipe (no TCP listener), created target %s, evaluated JavaScript, delivered a PHP binding, survived a 20 MiB CDP message, received one under a 64 MiB limit, kept %.1f MiB after 200 MiB of console events, wrote %d bytes of stderr during 5 s of failed TLS handshakes (%d with --log-level=0) and closed Chrome after a fatal error.\n",
         $product,
         $page->targetId,
         $retained / 1048576,
+        $quiet,
+        $chatty,
     ));
 } finally {
     $browser->close();
+}
+
+/**
+ * A local TLS server with a self-signed certificate (python3 and openssl, as
+ * on the CI runner): every handshake Chrome tries fails with
+ * ERR_CERT_AUTHORITY_INVALID.
+ *
+ * @return array{resource, int}
+ */
+function untrustedTlsServer(): array
+{
+    $server = proc_open(['python3', '-c', <<<'PY'
+        import socket, ssl, subprocess, sys, tempfile, threading
+        directory = tempfile.mkdtemp()
+        subprocess.run(
+            ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+             "-subj", "/CN=127.0.0.1", "-days", "1", "-keyout", directory + "/key.pem", "-out", directory + "/cert.pem"],
+            check=True, capture_output=True,
+        )
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(directory + "/cert.pem", directory + "/key.pem")
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(64)
+        print(listener.getsockname()[1], flush=True)
+        def handshake(connection):
+            try:
+                context.wrap_socket(connection, server_side=True).close()
+            except Exception:
+                connection.close()
+        while True:
+            connection, _ = listener.accept()
+            threading.Thread(target=handshake, args=(connection,), daemon=True).start()
+        PY], [1 => ['pipe', 'w']], $pipes);
+    if (!is_resource($server)) {
+        throw new RuntimeException('Could not start the TLS server.');
+    }
+    $port = (int) fgets($pipes[1]);
+    fclose($pipes[1]);
+    if ($port < 1) {
+        proc_close($server);
+        throw new RuntimeException('The TLS server did not start (python3 and openssl are needed).');
+    }
+
+    return [$server, $port];
+}
+
+/** Size of the browser's stderr file after 5 s of a page fetching from the untrusted server in six loops. */
+function stderrBytesAfterHandshakeFailures(Browser $browser, int $port): int
+{
+    try {
+        $page = $browser->newPage('about:blank');
+        $page->evaluate(sprintf(
+            'for (let i = 0; i < 6; i++) (async () => { for (let n = 0; ; n++) { try { await fetch("https://127.0.0.1:%d/" + n); } catch (e) {} } })(); true',
+            $port,
+        ));
+        $deadline = microtime(true) + 5.0;
+        while (microtime(true) < $deadline) {
+            $page->evaluate('1');
+            usleep(100_000);
+        }
+        $attempts = $page->evaluate('performance.getEntriesByType("resource").length');
+        if (!is_int($attempts) || $attempts < 20) {
+            throw new RuntimeException('The page did not keep fetching: '.var_export($attempts, true));
+        }
+        $process = (new ReflectionProperty($browser, 'process'))->getValue($browser);
+        $log = (new ReflectionProperty($process, 'stderr'))->getValue($process);
+        $reader = (new ReflectionProperty($log, 'reader'))->getValue($log);
+        $stat = is_resource($reader) ? fstat($reader) : false;
+        if ($stat === false) {
+            throw new RuntimeException('The stderr file is not open.');
+        }
+
+        return $stat['size'];
+    } finally {
+        $browser->close();
+    }
 }
 
 /**

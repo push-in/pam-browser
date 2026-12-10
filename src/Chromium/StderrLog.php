@@ -53,10 +53,12 @@ final class StderrLog
     private function __construct(
         private $writer,
         private $reader,
+        private bool $onlyFatalLogs,
     ) {
     }
 
-    public static function open(): self
+    /** @param bool $onlyFatalLogs the browser was started with --log-level=3 */
+    public static function open(bool $onlyFatalLogs = false): self
     {
         $writer = tmpfile();
         if ($writer === false) {
@@ -73,7 +75,7 @@ final class StderrLog
             @unlink($path);
         }
 
-        return new self($writer, $reader);
+        return new self($writer, $reader, $onlyFatalLogs);
     }
 
     /**
@@ -103,6 +105,9 @@ final class StderrLog
         $tail = self::tail($output);
         if ($tail !== '') {
             $message .= " Its stderr ended with:\n".$tail;
+        } elseif ($this->onlyFatalLogs) {
+            $message .= ' It wrote nothing to stderr: PAM Browser starts it with --log-level=3 (fatal errors only);'
+                .' pass --log-level=0 in LaunchOptions::$arguments to see its other errors, such as a missing display.';
         }
         if (self::isSandboxFailure($output)) {
             $message .= "\nChrome's sandbox could not start: it needs unprivileged user namespaces or its SUID helper"

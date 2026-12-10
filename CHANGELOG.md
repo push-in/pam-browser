@@ -14,6 +14,16 @@ All notable changes to PAM Browser will be documented here.
   "exited before exposing CDP", "closed its CDP pipe without exiting", an
   unanswered `Browser.getVersion` and the launch timeouts, on the pipe and on
   the debugging port.
+- A browser that closes its pipe before PAM Browser sends its first request
+  (it failed at once) gets the same report, instead of "Writing to the CDP
+  pipe failed: the browser closed it."
+- Chrome starts with `--log-level=3` (fatal errors only), unless
+  `LaunchOptions::$arguments` sets `--log-level` or `--enable-logging`. At
+  Chrome's default level, a page can make it write an ERROR line per failed
+  TLS handshake in a loop (hundreds of KB in five seconds) into the stderr
+  file, which lasts as long as the browser. Fatal errors, such as the
+  sandbox's, still reach the exception. A failure with nothing on stderr
+  suggests `--log-level=0`.
 - A browser killed by a signal is reported as `terminated by signal 6
   (SIGABRT)` instead of `exit code -1`.
 - When Chrome's sandbox cannot start (`setuid_sandbox_host`, `No usable

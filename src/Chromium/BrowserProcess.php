@@ -63,7 +63,7 @@ final class BrowserProcess
         }
         self::removeStaleActivePort($userDataDirectory);
         try {
-            $stderr = StderrLog::open();
+            $stderr = StderrLog::open(onlyFatalLogs: self::onlyFatalLogs($options));
         } catch (BrowserException $exception) {
             if ($ownsDirectory) {
                 self::removeDirectory($userDataDirectory);
@@ -236,10 +236,30 @@ final class BrowserProcess
             $arguments[] = '--headless=new';
             $arguments[] = '--disable-gpu';
         }
+        if (self::onlyFatalLogs($options)) {
+            // Chrome writes ERROR lines to stderr by default, and a page can
+            // provoke them in a loop (a failed TLS handshake per fetch): about
+            // 35 KB/s into a file that lives as long as the browser. FATAL
+            // lines, such as the sandbox's, still come through.
+            $arguments[] = '--log-level=3';
+        }
         array_push($arguments, ...$options->arguments);
         $arguments[] = 'about:blank';
 
         return $arguments;
+    }
+
+    /** Unless the caller chose Chrome's logging itself (--log-level, --enable-logging). */
+    private static function onlyFatalLogs(LaunchOptions $options): bool
+    {
+        foreach ($options->arguments as $argument) {
+            $switch = strtolower(ltrim($argument, '-/'));
+            if (str_starts_with($switch, 'log-level') || str_starts_with($switch, 'enable-logging')) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -251,7 +271,12 @@ final class BrowserProcess
     private static function awaitPipe($process, PipeTransport $pipe, float $timeoutSeconds, StderrLog $stderr): void
     {
         $deadline = microtime(true) + $timeoutSeconds;
-        $pipe->send('{"id":0,"method":"Browser.getVersion"}');
+        try {
+            $pipe->send('{"id":0,"method":"Browser.getVersion"}');
+        } catch (ProtocolException) {
+            // A browser that fails fast closes its end before the request goes out.
+            self::awaitExitAfterClosedPipe($process, $deadline, $stderr);
+        }
 
         while (($remaining = $deadline - microtime(true)) > 0) {
             try {
@@ -273,20 +298,29 @@ final class BrowserProcess
                 continue;
             }
             if ($pipe->isClosed()) {
-                // The browser closed its end: it is exiting, without CDP.
-                do {
-                    $status = proc_get_status($process);
-                    if (!$status['running']) {
-                        throw $stderr->failure('Chrome/Chromium exited before exposing CDP.', $status);
-                    }
-                    self::delay(0.01);
-                } while (microtime(true) < $deadline);
-
-                throw $stderr->failure('Chrome/Chromium closed its CDP pipe without exiting.');
+                self::awaitExitAfterClosedPipe($process, $deadline, $stderr);
             }
         }
 
         throw $stderr->failure('Timed out waiting for the Chromium CDP pipe.');
+    }
+
+    /**
+     * The browser closed its end of the pipe: it is exiting, without CDP.
+     *
+     * @param resource $process
+     */
+    private static function awaitExitAfterClosedPipe($process, float $deadline, StderrLog $stderr): never
+    {
+        do {
+            $status = proc_get_status($process);
+            if (!$status['running']) {
+                throw $stderr->failure('Chrome/Chromium exited before exposing CDP.', $status);
+            }
+            self::delay(0.01);
+        } while (microtime(true) < $deadline);
+
+        throw $stderr->failure('Chrome/Chromium closed its CDP pipe without exiting.');
     }
 
     /** @param resource $process */
