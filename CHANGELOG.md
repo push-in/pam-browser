@@ -2,6 +2,23 @@
 
 All notable changes to PAM Browser will be documented here.
 
+## 1.1.1 - 2026-12-10
+
+### Fixed
+
+- `WebSocketTransport` (the debugging port, `LaunchOptions::$remoteDebuggingPort`,
+  or a remote endpoint) handles a failed Pong, a failed echo of the server's
+  Close and a failed read the way 1.1.0 handles a failed `send()`: it closes
+  the transport and throws `ProtocolException`, with the stream's error as the
+  previous exception. A Pong written in part (the browser stopped reading and
+  the write timed out) used to leave the transport open, and the next
+  `send()` went out glued to the half frame. A failed read came out as a bare
+  `RuntimeException`, which clients such as PAM Crawl Browser do not treat as
+  a lost browser. The pipe transport already did this.
+- A message over the byte limit passed to `WebSocketTransport::send()` throws
+  `ProtocolException` without writing anything and leaves the connection
+  usable. 1.1.0 closed the connection, although nothing had been written.
+
 ## 1.1.0 - 2026-12-09
 
 ### Security

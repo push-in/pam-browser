@@ -96,27 +96,17 @@ final class WebSocketTransport implements Transport
     }
 
     /**
-     * @throws ProtocolException when the transport is closed, or when the
-     *         write fails or times out; the transport is then closed, because
-     *         part of the frame may be on the socket already and the next one
-     *         would be glued to it (the stream's error is the previous one)
+     * @throws ProtocolException when the transport is closed, for a payload
+     *         over the byte limit (nothing is written then and the transport
+     *         stays usable), or when the write fails or times out; the
+     *         transport is then closed, because part of the frame may be on
+     *         the socket already and the next one would be glued to it (the
+     *         stream's error is the previous one)
      */
     public function send(string $payload): void
     {
         $this->assertOpen();
-        try {
-            $this->stream->write(
-                $this->codec->encodeClient(FrameType::Text, $payload),
-                $this->writeTimeoutSeconds,
-            );
-        } catch (\Throwable $failure) {
-            $this->fail();
-            if ($failure instanceof ProtocolException || !$failure instanceof \RuntimeException) {
-                throw $failure;
-            }
-
-            throw new ProtocolException('Writing to the CDP WebSocket failed: '.$failure->getMessage(), 0, $failure);
-        }
+        $this->write($this->codec->encodeClient(FrameType::Text, $payload));
     }
 
     /**
@@ -125,9 +115,10 @@ final class WebSocketTransport implements Transport
      *
      * @throws MessageTooLarge once per message over the byte limit, after its
      *         last byte was read and discarded; the connection stays usable
-     * @throws ProtocolException when the server breaks the WebSocket framing
-     *         (the connection is then closed), or for a text message that is
-     *         not valid UTF-8 (that message is skipped)
+     * @throws ProtocolException when the server breaks the WebSocket framing,
+     *         or when reading, answering a Ping or echoing a Close fails (the
+     *         connection is then closed, as after a failed send()), or for a
+     *         text message that is not valid UTF-8 (that message is skipped)
      */
     public function receive(float $timeoutSeconds): ?string
     {
@@ -148,22 +139,15 @@ final class WebSocketTransport implements Transport
 
             if ($frame !== null) {
                 if ($frame->type === FrameType::Ping) {
-                    $this->stream->write(
-                        $this->codec->encodeClient(FrameType::Pong, $frame->payload),
-                        $this->writeTimeoutSeconds,
-                    );
+                    $this->write($this->codec->encodeClient(FrameType::Pong, $frame->payload));
                     continue;
                 }
                 if ($frame->type === FrameType::Pong) {
                     continue;
                 }
                 if ($frame->type === FrameType::Close) {
-                    $this->stream->write(
-                        $this->codec->encodeClient(FrameType::Close, $frame->payload),
-                        $this->writeTimeoutSeconds,
-                    );
-                    $this->closed = true;
-                    $this->stream->close();
+                    $this->write($this->codec->encodeClient(FrameType::Close, $frame->payload));
+                    $this->fail();
                     return null;
                 }
 
@@ -178,7 +162,13 @@ final class WebSocketTransport implements Transport
             if ($remaining <= 0) {
                 return null;
             }
-            $chunk = $this->stream->read(65_536, $remaining);
+            try {
+                $chunk = $this->stream->read(65_536, $remaining);
+            } catch (\Throwable $failure) {
+                $this->fail();
+
+                throw self::ioFailure('Reading from the CDP WebSocket failed', $failure);
+            }
             if ($chunk === '') {
                 return null;
             }
@@ -363,6 +353,35 @@ final class WebSocketTransport implements Transport
         $this->fragmenting = false;
 
         return $this->validateUtf8($message);
+    }
+
+    /**
+     * Writes a whole frame, built by the caller before: a frame that cannot be
+     * built leaves the connection as it was. A failed write closes the
+     * transport, because part of the frame may be on the socket already.
+     */
+    private function write(string $frame): void
+    {
+        try {
+            $this->stream->write($frame, $this->writeTimeoutSeconds);
+        } catch (\Throwable $failure) {
+            $this->fail();
+
+            throw self::ioFailure('Writing to the CDP WebSocket failed', $failure);
+        }
+    }
+
+    /**
+     * A stream error as a ProtocolException, which clients already treat as a
+     * lost connection; it stays a RuntimeException for older catch blocks.
+     */
+    private static function ioFailure(string $what, \Throwable $failure): \Throwable
+    {
+        if ($failure instanceof ProtocolException || !$failure instanceof \RuntimeException) {
+            return $failure;
+        }
+
+        return new ProtocolException($what.': '.$failure->getMessage(), 0, $failure);
     }
 
     private function fail(): void
