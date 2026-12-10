@@ -2,6 +2,28 @@
 
 All notable changes to PAM Browser will be documented here.
 
+## Unreleased
+
+### Fixed
+
+- A browser that exits before exposing CDP says why. Its stderr, which went
+  to `/dev/null`, now goes to a private temporary file (0600, unlinked as soon
+  as it is open on Linux and macOS, closed with the process), and the
+  `BrowserException` of a failed launch carries the last 20 lines or 2 KiB of
+  it, whichever is shorter, without terminal control sequences. That covers
+  "exited before exposing CDP", "closed its CDP pipe without exiting", an
+  unanswered `Browser.getVersion` and the launch timeouts, on the pipe and on
+  the debugging port.
+- A browser killed by a signal is reported as `terminated by signal 6
+  (SIGABRT)` instead of `exit code -1`.
+- When Chrome's sandbox cannot start (`setuid_sandbox_host`, `No usable
+  sandbox`), the message explains that it needs unprivileged user namespaces
+  or the SUID helper, and that `--no-sandbox` goes in `LaunchOptions::$arguments`
+  where neither is available. PAM Browser does not turn the sandbox off by
+  itself. This was the cause of PAM Crawl Browser's 26 failing tests, hidden
+  behind "exit code -1". Thanks to @GhostmanBY, whose pull request #1 proposed
+  keeping Chrome's output for diagnosis.
+
 ## 1.1.1 - 2026-12-10
 
 ### Fixed

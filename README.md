@@ -102,6 +102,19 @@ The pages you open decide how large Chrome's CDP messages get: a `console.log()`
 
 A debugging port has no authentication and is open to the whole host: any local account, or a process that shares the loopback (a sidecar in the same pod), can find it and drive the browser as your application's user, opening `file://` pages, saving downloads and reading the cookies of the sites it is logged into. `new LaunchOptions(remoteDebuggingPort: true)` still opens one on 127.0.0.1, for tools that must attach from outside; use it only on a host that runs nothing else. Extra `arguments` cannot choose the transport: `--remote-debugging-*` switches are refused.
 
+<a id="launch-failures"></a>
+### When Chrome does not start
+
+A browser that exits, or closes its pipe, before CDP is up makes `Browser::launch()` throw `BrowserException` with how it ended (`exit code 1`, or `terminated by signal 6 (SIGABRT)`) and the end of what it wrote to stderr: the last 20 lines or 2 KiB, whichever is shorter, without terminal control sequences. The same tail comes with a launch timeout. Chrome's stderr goes to a private temporary file (mode 0600, unlinked on Linux and macOS as soon as it is open, closed by `close()`), never to a pipe that could fill up and block the browser. Treat the message as a log line, not as something to show to end users: a crashing browser can print the URL it was loading.
+
+**`FATAL: setuid_sandbox_host.cc` / `No usable sandbox`.** Chrome's sandbox needs unprivileged user namespaces or its SUID helper (`chrome-sandbox`, owned by root, mode 4755). Containers, root accounts and Ubuntu 24.04 (which can block user namespaces for binaries without an AppArmor profile) often have neither, and Chrome aborts before CDP. The exception says so. Enable one of them, or pass `--no-sandbox`:
+
+```php
+Browser::launch(new LaunchOptions(arguments: ['--no-sandbox']));
+```
+
+PAM Browser never turns the sandbox off on its own: without it, a compromised renderer runs with your application's rights, so keep `--no-sandbox` for pages you trust or for a container that is itself the boundary.
+
 <a id="verification"></a>
 ## <picture><img src=".github/assets/icons/flask.svg" width="22" height="22" alt=""></picture> Verification
 
