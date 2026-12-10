@@ -2,6 +2,38 @@
 
 All notable changes to PAM Browser will be documented here.
 
+## 1.1.2 - 2026-12-10
+
+### Fixed
+
+- A browser that exits before exposing CDP says why. Its stderr, which went
+  to `/dev/null`, now goes to a private temporary file (0600, unlinked as soon
+  as it is open on Linux and macOS, closed with the process), and the
+  `BrowserException` of a failed launch carries the last 20 lines or 2 KiB of
+  it, whichever is shorter, without terminal control sequences. That covers
+  "exited before exposing CDP", "closed its CDP pipe without exiting", an
+  unanswered `Browser.getVersion` and the launch timeouts, on the pipe and on
+  the debugging port.
+- A browser that closes its pipe before PAM Browser sends its first request
+  (it failed at once) gets the same report, instead of "Writing to the CDP
+  pipe failed: the browser closed it."
+- Chrome starts with `--log-level=3` (fatal errors only), unless
+  `LaunchOptions::$arguments` sets `--log-level` or `--enable-logging`. At
+  Chrome's default level, a page can make it write an ERROR line per failed
+  TLS handshake in a loop (hundreds of KB in five seconds) into the stderr
+  file, which lasts as long as the browser. Fatal errors, such as the
+  sandbox's, still reach the exception. A failure with nothing on stderr
+  suggests `--log-level=0`.
+- A browser killed by a signal is reported as `terminated by signal 6
+  (SIGABRT)` instead of `exit code -1`.
+- When Chrome's sandbox cannot start (`setuid_sandbox_host`, `No usable
+  sandbox`), the message explains that it needs unprivileged user namespaces
+  or the SUID helper, and that `--no-sandbox` goes in `LaunchOptions::$arguments`
+  where neither is available. PAM Browser does not turn the sandbox off by
+  itself. This was the cause of PAM Crawl Browser's 26 failing tests, hidden
+  behind "exit code -1". Thanks to @GhostmanBY, whose pull request #1 proposed
+  keeping Chrome's output for diagnosis.
+
 ## 1.1.1 - 2026-12-10
 
 ### Fixed

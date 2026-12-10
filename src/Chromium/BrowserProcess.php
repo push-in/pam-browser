@@ -41,7 +41,8 @@ final class BrowserProcess
         public readonly ?string $webSocketUrl,
         public readonly string $userDataDirectory,
         private readonly bool $ownsUserDataDirectory,
-        private readonly ?PipeTransport $pipe = null,
+        private readonly ?PipeTransport $pipe,
+        private readonly StderrLog $stderr,
     ) {
         $this->process = $process;
         self::$open[spl_object_id($this)] = [\WeakReference::create($this), getmypid()];
@@ -61,11 +62,20 @@ final class BrowserProcess
             throw new BrowserException('Unable to create the Chromium user data directory.');
         }
         self::removeStaleActivePort($userDataDirectory);
+        try {
+            $stderr = StderrLog::open(onlyFatalLogs: self::onlyFatalLogs($options));
+        } catch (BrowserException $exception) {
+            if ($ownsDirectory) {
+                self::removeDirectory($userDataDirectory);
+            }
+            throw $exception;
+        }
 
         $descriptors = [
             0 => ['pipe', 'r'],
             1 => ['file', '/dev/null', 'a'],
-            2 => ['file', '/dev/null', 'a'],
+            // Read back only when the launch fails, to say why.
+            2 => $stderr->descriptor(),
         ];
         if (!$options->remoteDebuggingPort) {
             // --remote-debugging-pipe: Chrome reads CDP from its fd 3 and
@@ -83,6 +93,7 @@ final class BrowserProcess
             ['bypass_shell' => true],
         );
         if (!is_resource($process)) {
+            $stderr->close();
             if ($ownsDirectory) {
                 self::removeDirectory($userDataDirectory);
             }
@@ -95,7 +106,7 @@ final class BrowserProcess
         $pipe = null;
         try {
             if ($options->remoteDebuggingPort) {
-                $webSocketUrl = self::awaitEndpoint($process, $userDataDirectory, $options->timeoutSeconds);
+                $webSocketUrl = self::awaitEndpoint($process, $userDataDirectory, $options->timeoutSeconds, $stderr);
             } else {
                 $webSocketUrl = null;
                 $pipe = new PipeTransport(
@@ -103,7 +114,7 @@ final class BrowserProcess
                     $options->timeoutSeconds,
                     $options->maxMessageBytes,
                 );
-                self::awaitPipe($process, $pipe, $options->timeoutSeconds);
+                self::awaitPipe($process, $pipe, $options->timeoutSeconds, $stderr);
             }
         } catch (\Throwable $exception) {
             if ($pipe !== null) {
@@ -117,13 +128,14 @@ final class BrowserProcess
             }
             proc_terminate($process);
             proc_close($process);
+            $stderr->close();
             if ($ownsDirectory) {
                 self::removeDirectory($userDataDirectory);
             }
             throw $exception;
         }
 
-        return new self($process, $webSocketUrl, $userDataDirectory, $ownsDirectory, $pipe);
+        return new self($process, $webSocketUrl, $userDataDirectory, $ownsDirectory, $pipe, $stderr);
     }
 
     /**
@@ -169,6 +181,7 @@ final class BrowserProcess
             proc_close($this->process);
         }
         $this->process = null;
+        $this->stderr->close();
 
         if ($this->ownsUserDataDirectory) {
             self::removeDirectory($this->userDataDirectory);
@@ -223,10 +236,30 @@ final class BrowserProcess
             $arguments[] = '--headless=new';
             $arguments[] = '--disable-gpu';
         }
+        if (self::onlyFatalLogs($options)) {
+            // Chrome writes ERROR lines to stderr by default, and a page can
+            // provoke them in a loop (a failed TLS handshake per fetch): about
+            // 35 KB/s into a file that lives as long as the browser. FATAL
+            // lines, such as the sandbox's, still come through.
+            $arguments[] = '--log-level=3';
+        }
         array_push($arguments, ...$options->arguments);
         $arguments[] = 'about:blank';
 
         return $arguments;
+    }
+
+    /** Unless the caller chose Chrome's logging itself (--log-level, --enable-logging). */
+    private static function onlyFatalLogs(LaunchOptions $options): bool
+    {
+        foreach ($options->arguments as $argument) {
+            $switch = strtolower(ltrim($argument, '-/'));
+            if (str_starts_with($switch, 'log-level') || str_starts_with($switch, 'enable-logging')) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -235,10 +268,15 @@ final class BrowserProcess
      *
      * @param resource $process
      */
-    private static function awaitPipe($process, PipeTransport $pipe, float $timeoutSeconds): void
+    private static function awaitPipe($process, PipeTransport $pipe, float $timeoutSeconds, StderrLog $stderr): void
     {
         $deadline = microtime(true) + $timeoutSeconds;
-        $pipe->send('{"id":0,"method":"Browser.getVersion"}');
+        try {
+            $pipe->send('{"id":0,"method":"Browser.getVersion"}');
+        } catch (ProtocolException) {
+            // A browser that fails fast closes its end before the request goes out.
+            self::awaitExitAfterClosedPipe($process, $deadline, $stderr);
+        }
 
         while (($remaining = $deadline - microtime(true)) > 0) {
             try {
@@ -252,7 +290,7 @@ final class BrowserProcess
                 $decoded = json_decode($message, true);
                 if (is_array($decoded) && ($decoded['id'] ?? null) === 0) {
                     if (!is_array($decoded['result'] ?? null)) {
-                        throw new BrowserException('Chrome/Chromium did not answer Browser.getVersion over its CDP pipe.');
+                        throw $stderr->failure('Chrome/Chromium did not answer Browser.getVersion over its CDP pipe.');
                     }
 
                     return;
@@ -260,27 +298,33 @@ final class BrowserProcess
                 continue;
             }
             if ($pipe->isClosed()) {
-                // The browser closed its end: it is exiting, without CDP.
-                do {
-                    $status = proc_get_status($process);
-                    if (!$status['running']) {
-                        throw new BrowserException(sprintf(
-                            'Chrome/Chromium exited before exposing CDP (exit code %d).',
-                            $status['exitcode'],
-                        ));
-                    }
-                    self::delay(0.01);
-                } while (microtime(true) < $deadline);
-
-                throw new BrowserException('Chrome/Chromium closed its CDP pipe without exiting.');
+                self::awaitExitAfterClosedPipe($process, $deadline, $stderr);
             }
         }
 
-        throw new BrowserException('Timed out waiting for the Chromium CDP pipe.');
+        throw $stderr->failure('Timed out waiting for the Chromium CDP pipe.');
+    }
+
+    /**
+     * The browser closed its end of the pipe: it is exiting, without CDP.
+     *
+     * @param resource $process
+     */
+    private static function awaitExitAfterClosedPipe($process, float $deadline, StderrLog $stderr): never
+    {
+        do {
+            $status = proc_get_status($process);
+            if (!$status['running']) {
+                throw $stderr->failure('Chrome/Chromium exited before exposing CDP.', $status);
+            }
+            self::delay(0.01);
+        } while (microtime(true) < $deadline);
+
+        throw $stderr->failure('Chrome/Chromium closed its CDP pipe without exiting.');
     }
 
     /** @param resource $process */
-    private static function awaitEndpoint($process, string $directory, float $timeoutSeconds): string
+    private static function awaitEndpoint($process, string $directory, float $timeoutSeconds, StderrLog $stderr): string
     {
         $activePort = $directory.DIRECTORY_SEPARATOR.'DevToolsActivePort';
         $deadline = microtime(true) + $timeoutSeconds;
@@ -288,10 +332,7 @@ final class BrowserProcess
         do {
             $status = proc_get_status($process);
             if (!$status['running']) {
-                throw new BrowserException(sprintf(
-                    'Chrome/Chromium exited before exposing CDP (exit code %d).',
-                    $status['exitcode'],
-                ));
+                throw $stderr->failure('Chrome/Chromium exited before exposing CDP.', $status);
             }
 
             $contents = @file_get_contents($activePort);
@@ -307,7 +348,7 @@ final class BrowserProcess
             self::delay(0.01);
         } while (microtime(true) < $deadline);
 
-        throw new BrowserException('Timed out waiting for the Chromium CDP endpoint.');
+        throw $stderr->failure('Timed out waiting for the Chromium CDP endpoint.');
     }
 
     private static function isValidPort(string $value): bool

@@ -42,6 +42,7 @@ final class BrowserProcessTest extends TestCase
         self::assertContains('--remote-debugging-pipe', $arguments);
         self::assertSame([], preg_grep('/^--remote-debugging-(port|address)/', $arguments));
         self::assertSame(['--lang=pt-BR', 'about:blank'], array_slice($arguments, -2));
+        self::assertContains('--log-level=3', $arguments);
     }
 
     public function testTheDebuggingPortIsOnlyOpenedOnRequest(): void
