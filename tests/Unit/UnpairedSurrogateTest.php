@@ -48,6 +48,28 @@ final class UnpairedSurrogateTest extends TestCase
         self::assertSame(json_decode($json, true, flags: JSON_THROW_ON_ERROR), Json::decode($json));
     }
 
+    /**
+     * A page decides what the fallback gets: 16 MiB of short escapes and one
+     * unpaired surrogate. Its replacement must cost about as much as decoding
+     * the message, not one PHP call per escape (about 30 times as much), since
+     * the connection's other tabs wait for it.
+     */
+    public function testTheReplacementOfAMessageFullOfEscapesCostsAboutAsMuchAsDecodingIt(): void
+    {
+        $escapes = str_repeat('\\n', 1_000_000);
+        $clean = '{"method":"Runtime.consoleAPICalled","params":{"value":"'.$escapes.'"}}';
+        $hostile = '{"method":"Runtime.consoleAPICalled","params":{"value":"'.$escapes.'\ud800"}}';
+
+        $decode = self::fastest(static fn (): mixed => json_decode($clean, true, flags: JSON_THROW_ON_ERROR));
+        $fallback = self::fastest(static fn (): mixed => Json::decode($hostile));
+
+        self::assertLessThan(
+            10 * $decode,
+            $fallback,
+            sprintf('fallback %.1f ms vs json_decode %.1f ms', $fallback / 1e6, $decode / 1e6),
+        );
+    }
+
     public function testOtherMalformedJsonStillFails(): void
     {
         foreach (['{"a":', "\"\xff\"", '"\ud800" trailing'] as $json) {
@@ -129,5 +151,18 @@ final class UnpairedSurrogateTest extends TestCase
         $this->expectException(ProtocolException::class);
         $this->expectExceptionMessage('Received malformed JSON from CDP.');
         $connection->command('Browser.getVersion');
+    }
+
+    /** @param callable(): mixed $run */
+    private static function fastest(callable $run): int
+    {
+        $best = PHP_INT_MAX;
+        for ($i = 0; $i < 5; ++$i) {
+            $started = hrtime(true);
+            $run();
+            $best = min($best, hrtime(true) - $started);
+        }
+
+        return $best;
     }
 }

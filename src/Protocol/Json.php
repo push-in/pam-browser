@@ -20,11 +20,14 @@ use JsonException;
 final class Json
 {
     /**
-     * Every escape sequence, left to right, so an escaped backslash ("\\")
-     * never starts a match. A high surrogate followed by a low one is a pair
-     * and stays; any other surrogate escape is captured as unpaired.
+     * An unpaired surrogate escape. Every other escape is matched first, left
+     * to right, and skipped: an escaped backslash ("\\") so it never starts
+     * a match, a high surrogate followed by a low one (a pair, which stays),
+     * and any other escape. preg_replace() with no callback keeps the cost of
+     * a hostile 16 MiB message near the cost of decoding it (one PHP call per
+     * escape would cost about thirty times as much).
      */
-    private const string ESCAPE = '/\\\\(?:u(?:[dD][89abAB][0-9a-fA-F]{2}\\\\u[dD][c-fC-F][0-9a-fA-F]{2}|([dD][89a-fA-F][0-9a-fA-F]{2}))|u[0-9a-fA-F]{4}|.)/s';
+    private const string UNPAIRED = '/\\\\(?:u[dD][89abAB][0-9a-fA-F]{2}\\\\u[dD][c-fC-F][0-9a-fA-F]{2}|u(?![dD][89a-fA-F])[0-9a-fA-F]{4}|[^u])(*SKIP)(*FAIL)|\\\\u[dD][89a-fA-F][0-9a-fA-F]{2}/';
 
     private function __construct()
     {
@@ -46,12 +49,6 @@ final class Json
 
     private static function replaceUnpairedSurrogates(string $json): string
     {
-        $replaced = preg_replace_callback(
-            self::ESCAPE,
-            static fn (array $match): string => ($match[1] ?? '') !== '' ? '\\ufffd' : $match[0],
-            $json,
-        );
-
-        return $replaced ?? $json;
+        return preg_replace(self::UNPAIRED, '\\\\ufffd', $json) ?? $json;
     }
 }
