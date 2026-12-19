@@ -7,6 +7,7 @@ namespace Pam\Browser;
 use JsonException;
 use Pam\Browser\Exception\ProtocolException;
 use Pam\Browser\Protocol\Event;
+use Pam\Browser\Protocol\Json;
 
 final class Page
 {
@@ -276,7 +277,7 @@ final class Page
             }
 
             try {
-                $decoded = json_decode($payload, true, flags: JSON_THROW_ON_ERROR);
+                $decoded = Json::decode($payload);
             } catch (JsonException $exception) {
                 throw new ProtocolException('JavaScript binding payload must contain JSON.', previous: $exception);
             }

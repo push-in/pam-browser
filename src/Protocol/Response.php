@@ -21,7 +21,7 @@ final readonly class Response
     public static function fromPayload(string $payload): self
     {
         try {
-            $decoded = json_decode($payload, true, flags: JSON_THROW_ON_ERROR);
+            $decoded = Json::decode($payload);
         } catch (JsonException $exception) {
             throw new ProtocolException('Received malformed JSON from CDP.', previous: $exception);
         }
