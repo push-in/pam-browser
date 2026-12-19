@@ -50,6 +50,45 @@ try {
         throw new RuntimeException('Runtime binding did not deliver JavaScript data to PHP.');
     }
 
+    // A JavaScript string may hold an unpaired UTF-16 surrogate. Chrome sends
+    // it as the JSON escape "\ud800", which PHP refuses; it arrives as U+FFFD.
+    if ($page->evaluate("'a\\uD800b'") !== "a\u{FFFD}b") {
+        throw new RuntimeException('An unpaired surrogate in an evaluate result did not become U+FFFD.');
+    }
+    if ($page->evaluate("console.log('x\\uD800'); 3 + 3") !== 6) {
+        throw new RuntimeException('A console event with an unpaired surrogate broke the evaluate in progress.');
+    }
+    $bindingPayload = null;
+    $page->evaluate("globalThis.pamBrowserTest(JSON.stringify(['x\\uD800']))");
+    if ($bindingPayload === null) {
+        $page->pump(1.0);
+    }
+    if ($bindingPayload !== ["x\u{FFFD}"]) {
+        throw new RuntimeException('A binding payload with an unpaired surrogate did not reach PHP.');
+    }
+    // Events of every tab share one connection: a page logging unpaired
+    // surrogates must not fail the calls of another tab.
+    $noisy = $browser->newPage('about:blank');
+    $noisy->evaluate("globalThis.noise = setInterval(() => console.log('x\\uD800'), 5); true");
+    $failures = [];
+    for ($i = 0; $i < 100; $i++) {
+        try {
+            if ($page->evaluate('new Promise(resolve => setTimeout(() => resolve(1), 10))') !== 1) {
+                $failures[] = 'wrong result';
+            }
+        } catch (Throwable $exception) {
+            $failures[] = $exception->getMessage();
+        }
+    }
+    $noisy->evaluate('clearInterval(globalThis.noise); true');
+    if ($failures !== []) {
+        throw new RuntimeException(sprintf(
+            '%d of 100 evaluate calls failed while another tab logged unpaired surrogates: %s',
+            count($failures),
+            implode('; ', array_unique($failures)),
+        ));
+    }
+
     // A page decides how large Chrome's CDP messages are. One over the
     // transport limit (16 MiB) is dropped, and the connection keeps working.
     $logged = $page->evaluate('console.log("x".repeat(20 * 1024 * 1024)); "logged"');

@@ -9,6 +9,7 @@ use Pam\Browser\Exception\MessageTooLarge;
 use Pam\Browser\Exception\ProtocolException;
 use Pam\Browser\Protocol\Command;
 use Pam\Browser\Protocol\Event;
+use Pam\Browser\Protocol\Json;
 use Pam\Browser\Protocol\Response;
 use Pam\Browser\Transport\Transport;
 
@@ -185,7 +186,7 @@ final class Connection
     private function messageId(string $payload): ?int
     {
         try {
-            $decoded = json_decode($payload, true, flags: JSON_THROW_ON_ERROR);
+            $decoded = Json::decode($payload);
         } catch (JsonException $exception) {
             throw new ProtocolException('Received malformed JSON from CDP.', previous: $exception);
         }
@@ -201,7 +202,7 @@ final class Connection
     {
         $memoryBefore = memory_get_usage();
         try {
-            $decoded = json_decode($payload, true, flags: JSON_THROW_ON_ERROR);
+            $decoded = Json::decode($payload);
         } catch (JsonException $exception) {
             throw new ProtocolException('Received malformed JSON from CDP.', previous: $exception);
         }

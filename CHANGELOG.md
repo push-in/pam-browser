@@ -2,6 +2,21 @@
 
 All notable changes to PAM Browser will be documented here.
 
+## Unreleased
+
+### Fixed
+
+- A JavaScript string with an unpaired UTF-16 surrogate (`'x\uD800'`) no
+  longer breaks the connection. Chrome sends it as the valid JSON escape
+  `"\ud800"`, which PHP refuses (`JSON_ERROR_UTF16`), so `Connection` threw
+  "Received malformed JSON from CDP." for the call in progress. Since the
+  events of every tab share one connection, a page that logged such a string
+  made the calls of other tabs fail (100 of 100 evaluate calls in a test).
+  Responses, events and `exposeBinding()` payloads now decode each unpaired
+  surrogate escape as U+FFFD: `$page->evaluate("'a\\uD800b'")` returns
+  `"a\u{FFFD}b"`. The repair runs only when `json_decode()` fails with
+  `JSON_ERROR_UTF16`; other malformed JSON still throws.
+
 ## 1.1.2 - 2026-12-10
 
 ### Fixed
