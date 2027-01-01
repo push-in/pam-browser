@@ -64,7 +64,7 @@ final class WebSocketTransportTest extends TestCase
     /**
      * A Pong half written (the peer stopped reading and the write timed out)
      * must close the transport like a failed send(): the next frame would be
-     * glued to the half frame (push-in/pam-team#421).
+     * glued to the half frame.
      */
     public function testAFailedPongClosesTheTransportLikeAFailedSend(): void
     {

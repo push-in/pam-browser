@@ -17,7 +17,7 @@ use PHPUnit\Framework\TestCase;
 /**
  * A JavaScript string may hold an unpaired UTF-16 surrogate ('\uD800'). Chrome
  * sends it as the JSON escape "\ud800", which PHP refuses with
- * JSON_ERROR_UTF16 (push-in/pam-team#904).
+ * JSON_ERROR_UTF16.
  */
 final class UnpairedSurrogateTest extends TestCase
 {
